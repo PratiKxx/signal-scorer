@@ -15,6 +15,7 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait
 
 from . import db
 from .errors import RetryableStatus
+from .heldout import test_set_domains
 from .ingest import normalize_domain
 
 API = "https://api.hubapi.com"
@@ -156,9 +157,12 @@ def build_inputs(conn, min_tier: str = "DQ") -> list[dict]:
     own, plus domain, and name only if the input CSV gave one, so a name a rep typed into
     HubSpot is never replaced by a bare domain."""
     inputs = []
+    held_out = test_set_domains()  # the labeled test set never leaves this machine
     rows = conn.execute("SELECT r.domain, r.updated_at, a.company_name FROM results r "
                         "JOIN accounts a ON a.domain = r.domain WHERE r.stage = 'enrich' ORDER BY r.domain")
     for row in rows:
+        if row["domain"] in held_out:
+            continue
         scored = db.get_result(conn, row["domain"], "score")
         if not scored or TIER_RANK[scored["tier"]] > TIER_RANK[min_tier]:
             continue

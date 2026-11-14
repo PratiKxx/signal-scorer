@@ -1,4 +1,8 @@
-"""Command-line entry point. Commands only parse arguments and print; logic lives elsewhere."""
+"""Command-line entry point. Commands only parse arguments and print; logic lives elsewhere.
+
+Every command that displays pipeline output hides the held-out test set (the domains in
+data/labels/ground_truth.csv) unless --include-test-set is passed, so labeling stays blind.
+"""
 import asyncio
 import csv
 import json
@@ -8,70 +12,90 @@ import typer
 
 from . import db, hubspot, ingest, pipeline, review
 from .config import ROOT, load_settings, secret
+from .heldout import visible
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Signal-based account scoring and enrichment.")
 
+MAX_SPEND = typer.Option(None, "--max-spend", help="Override max_spend_usd from settings.yaml for this run only")
+INCLUDE_TEST = typer.Option(False, "--include-test-set",
+                            help="Also show held-out test accounts (only once labeling is done)")
 
-def _open():
+
+def _open(max_spend: float | None = None):
     settings = load_settings()
+    if max_spend is not None:
+        settings = settings.model_copy(update={"max_spend_usd": max_spend})
     return settings, db.connect(settings.db_file())
+
+
+def _guard(domain: str, include_test_set: bool) -> None:
+    if not visible(domain, include_test_set):
+        typer.echo(f"{domain} is in the held-out test set; its output stays hidden until labeling is done "
+                   "(then pass --include-test-set).")
+        raise typer.Exit(1)
 
 
 @app.command()
 def run(
     input: Path = typer.Option(ROOT / "data" / "sample_accounts.csv", "--input", "-i", help="CSV with a domain column"),
     limit: int = typer.Option(0, help="Only process the first N accounts (0 = all)"),
-    refresh: bool = typer.Option(False, help="Ignore the HTTP cache and refetch everything"),
+    refresh: bool = typer.Option(False, help="Ignore the HTTP cache (and stored LLM answers) and refetch"),
+    max_spend: float = MAX_SPEND,
 ):
     """Run every stage for every account in the CSV."""
-    settings, conn = _open()
+    settings, conn = _open(max_spend)
     accounts, rejects = ingest.read_accounts(input)
     for line_no, raw, reason in rejects:
         typer.echo(f"  rejected line {line_no}: {raw!r} ({reason})")
     if limit:
         accounts = accounts[:limit]
     db.upsert_accounts(conn, accounts)
-    typer.echo(f"Running {len(accounts)} accounts ({len(rejects)} rejected rows)...")
+    typer.echo(f"Running {len(accounts)} accounts ({len(rejects)} rejected rows), "
+               f"spend cap ${settings.max_spend_usd:.2f}...")
     run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, refresh=refresh))
-    _print_run(conn, run_id)
+    _print_run(conn, run_id, include_test_set=False)
 
 
 @app.command("retry-failed")
-def retry_failed():
+def retry_failed(max_spend: float = MAX_SPEND):
     """Rerun every account/stage whose last outcome was failed or skipped.
 
     Bypasses the HTTP cache: a cached 403 or timeout page would otherwise make the
     "retry" replay the same failure without ever asking the server again.
     """
-    settings, conn = _open()
+    settings, conn = _open(max_spend)
     todo = pipeline.with_downstream(db.stages_to_retry(conn))
     if not todo:
         typer.echo("Nothing to retry: every stage's latest outcome is ok.")
         return
     accounts = db.load_accounts(conn, list(todo))
-    typer.echo(f"Retrying {sum(len(s) for s in todo.values())} stage(s) across {len(accounts)} account(s)...")
+    typer.echo(f"Retrying {sum(len(s) for s in todo.values())} stage(s) across {len(accounts)} account(s), "
+               f"spend cap ${settings.max_spend_usd:.2f}...")
     run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, only=todo, refresh=True))
-    _print_run(conn, run_id)
+    _print_run(conn, run_id, include_test_set=False)
 
 
 @app.command()
-def status(run_id: str = typer.Argument(None, help="Defaults to the latest run")):
+def status(run_id: str = typer.Argument(None, help="Defaults to the latest run"),
+           include_test_set: bool = INCLUDE_TEST):
     """Summarize a run: counts per stage and status, and every non-ok item with its error."""
     _, conn = _open()
     run_id = run_id or db.latest_run_id(conn)
     if not run_id:
         typer.echo("No runs yet.")
         return
-    _print_run(conn, run_id)
+    _print_run(conn, run_id, include_test_set)
 
 
 @app.command()
-def scores():
+def scores(include_test_set: bool = INCLUDE_TEST):
     """Ranked table of scored accounts; also writes out/scored_accounts.csv."""
     _, conn = _open()
     rows = []
     for (domain,) in conn.execute("SELECT domain FROM results WHERE stage = 'score'"):
+        if not visible(domain, include_test_set):
+            continue
         s = db.get_result(conn, domain, "score")
         rows.append({"domain": domain, "score": s["score"], "tier": s["tier"],
                      "provisional": s["provisional"], "unknown": ", ".join(s["unknown"]),
@@ -96,10 +120,10 @@ app.add_typer(review_app, name="review")
 
 
 @review_app.command("list")
-def review_list():
+def review_list(include_test_set: bool = INCLUDE_TEST):
     """Show the review queue (fields below review_threshold) and write out/review_queue.csv."""
     settings, conn = _open()
-    rows = review.build_queue(conn, settings.review_threshold)
+    rows = [r for r in review.build_queue(conn, settings.review_threshold) if visible(r["domain"], include_test_set)]
     for r in rows:
         typer.echo(f"  [{r['tier'] or '-'} {r['score'] if r['score'] is not None else '-':>3}] "
                    f"{r['domain']:<18} {r['field']:<15} {str(r['value'] or '-')[:28]:<28} {r['why']}")
@@ -118,10 +142,12 @@ def _apply_review(conn, settings, domain: str) -> None:
 
 
 @review_app.command("approve")
-def review_approve(domain: str, field: str, note: str = typer.Option("approved", help="Why")):
+def review_approve(domain: str, field: str, note: str = typer.Option("approved", help="Why"),
+                   include_test_set: bool = INCLUDE_TEST):
     """Confirm the current value is right. It's locked in and leaves the queue."""
     settings, conn = _open()
     domain = ingest.normalize_domain(domain) or domain
+    _guard(domain, include_test_set)
     value = review.current_value(conn, domain, field)
     if value is None:
         typer.echo(f"{domain} {field} has no value to approve; use `review correct` to set one.")
@@ -133,10 +159,12 @@ def review_approve(domain: str, field: str, note: str = typer.Option("approved",
 
 @review_app.command("correct")
 def review_correct(domain: str, field: str, value: str,
-                   note: str = typer.Option("", help="Where you checked, e.g. 'LinkedIn: 201-500'")):
+                   note: str = typer.Option("", help="Where you checked, e.g. 'LinkedIn: 201-500'"),
+                   include_test_set: bool = INCLUDE_TEST):
     """Replace a value. Corrections override the model on every later run."""
     settings, conn = _open()
     domain = ingest.normalize_domain(domain) or domain
+    _guard(domain, include_test_set)
     try:
         review.check_value(field, value)
         before = review.current_value(conn, domain, field)
@@ -159,7 +187,8 @@ def _hubspot_client(required: bool):
 @app.command()
 def sync(dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written; write nothing"),
          min_tier: str = typer.Option("DQ", help="Sync accounts at this tier or better (A, B, C, DQ=all)")):
-    """Upsert scored accounts into HubSpot Companies, matched on ss_domain_key."""
+    """Upsert scored accounts into HubSpot Companies, matched on ss_domain_key.
+    Held-out test accounts are never synced."""
     _, conn = _open()
     if min_tier not in hubspot.TIER_RANK:
         typer.echo(f"--min-tier must be one of {', '.join(hubspot.TIER_RANK)}")
@@ -170,7 +199,8 @@ def sync(dry_run: bool = typer.Option(False, "--dry-run", help="Show what would 
     except hubspot.SyncError as e:
         typer.echo(f"Sync stopped: {e}")
         raise typer.Exit(1)
-    typer.echo(f"{'DRY RUN: nothing written. ' if dry_run else ''}{report['accounts']} account(s) at tier {min_tier} or better")
+    typer.echo(f"{'DRY RUN: nothing written. ' if dry_run else ''}{report['accounts']} account(s) at tier "
+               f"{min_tier} or better (held-out test accounts excluded)")
     for name, action in report["schema"].items():
         typer.echo(f"  property {name:<18} {action}")
     if report["adoption"]:
@@ -206,10 +236,12 @@ def hubspot_check():
 
 
 @app.command()
-def show(domain: str):
+def show(domain: str, include_test_set: bool = INCLUDE_TEST):
     """Print one account's enriched record: each field, its value, source and evidence."""
     _, conn = _open()
-    record = db.get_result(conn, ingest.normalize_domain(domain) or domain, "enrich")
+    domain = ingest.normalize_domain(domain) or domain
+    _guard(domain, include_test_set)
+    record = db.get_result(conn, domain, "enrich")
     if not record:
         typer.echo(f"No enriched record for {domain}. Run `signal-scorer run` first.")
         raise typer.Exit(1)
@@ -223,10 +255,11 @@ def show(domain: str):
 
 
 @app.command("llm-report")
-def llm_report():
+def llm_report(include_test_set: bool = INCLUDE_TEST):
     """What the research step returned: per-field outcomes, nulls by reason, cost."""
     _, conn = _open()
-    rows = [json.loads(r["data"]) for r in conn.execute("SELECT data FROM results WHERE stage = 'research'")]
+    rows = [json.loads(r["data"]) for r in conn.execute("SELECT domain, data FROM results WHERE stage = 'research'")
+            if visible(r["domain"], include_test_set)]
     if not rows:
         typer.echo("No research results yet.")
         return
@@ -247,25 +280,28 @@ def llm_report():
                f"(${100 * total / len(rows):.2f} per 100); tokens in {tokens_in:,}, out {tokens_out:,}")
 
 
-def _print_run(conn, run_id: str) -> None:
+def _print_run(conn, run_id: str, include_test_set: bool) -> None:
+    """Run summary. Held-out test accounts are counted but not shown unless asked."""
     run = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
     typer.echo(f"\nRun {run_id}: {run['status']}  (spent ${run['spent_usd'] or 0:.4f})")
     if run["stop_reason"]:
         typer.echo(f"  stop reason: {run['stop_reason']}")
-    counts = conn.execute(
-        "SELECT stage, status, COUNT(*) AS n FROM run_log WHERE run_id = ? GROUP BY stage, status ORDER BY stage, status",
-        (run_id,),
-    )
-    for row in counts:
-        typer.echo(f"  {row['stage']:<12} {row['status']:<8} {row['n']}")
-    problems = conn.execute(
-        "SELECT domain, stage, status, error FROM run_log WHERE run_id = ? AND status != 'ok' ORDER BY domain",
-        (run_id,),
-    ).fetchall()
+    rows = conn.execute("SELECT domain, stage, status, error FROM run_log WHERE run_id = ? ORDER BY domain",
+                        (run_id,)).fetchall()
+    shown = [r for r in rows if visible(r["domain"], include_test_set)]
+    hidden = {r["domain"] for r in rows} - {r["domain"] for r in shown}
+    counts = {}
+    for r in shown:
+        counts[(r["stage"], r["status"])] = counts.get((r["stage"], r["status"]), 0) + 1
+    for (stage, status_), n in sorted(counts.items()):
+        typer.echo(f"  {stage:<12} {status_:<8} {n}")
+    problems = [r for r in shown if r["status"] != "ok"]
     if problems:
         typer.echo("  Not ok:")
         for p in problems:
             typer.echo(f"    [{p['status']}] {p['domain']} / {p['stage']}: {p['error']}")
+    if hidden:
+        typer.echo(f"  ({len(hidden)} held-out test account(s) in this run: output hidden until labeling is done)")
 
 
 if __name__ == "__main__":
