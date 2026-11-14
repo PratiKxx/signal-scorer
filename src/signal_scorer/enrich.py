@@ -67,14 +67,17 @@ def signals_from(hiring: dict | None, tech: dict | None) -> dict:
     }
 
 
-async def enrich_account(account, ctx) -> dict:
-    inputs = {
-        "overrides": db.get_overrides(ctx.conn, account.domain),
-        "home": db.get_result(ctx.conn, account.domain, "homepage"),
-        "research": db.get_result(ctx.conn, account.domain, "research"),
-    }
+def build_record(conn, domain: str, company_name: str | None, overrides: dict) -> dict:
+    """The enriched record from stored stage results. The eval calls this with
+    overrides={} to get what the machine alone produced."""
+    inputs = {"overrides": overrides,
+              "home": db.get_result(conn, domain, "homepage"),
+              "research": db.get_result(conn, domain, "research")}
     fields = {name: resolve(name, chain, **inputs) for name, chain in CHAINS.items()}
-    signals = signals_from(db.get_result(ctx.conn, account.domain, "hiring"),
-                           db.get_result(ctx.conn, account.domain, "techstack"))
-    return {"domain": account.domain, "company_name": account.company_name,
-            "fields": fields, "signals": signals}
+    signals = signals_from(db.get_result(conn, domain, "hiring"), db.get_result(conn, domain, "techstack"))
+    return {"domain": domain, "company_name": company_name, "fields": fields, "signals": signals}
+
+
+async def enrich_account(account, ctx) -> dict:
+    return build_record(ctx.conn, account.domain, account.company_name,
+                        db.get_overrides(ctx.conn, account.domain))

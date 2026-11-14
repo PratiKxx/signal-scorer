@@ -10,7 +10,7 @@ from pathlib import Path
 
 import typer
 
-from . import db, hubspot, ingest, pipeline, review
+from . import db, evaluate as evaluation, hubspot, ingest, pipeline, review
 from .config import ROOT, load_settings, secret
 from .heldout import visible
 
@@ -278,6 +278,21 @@ def llm_report(include_test_set: bool = INCLUDE_TEST):
     typer.echo(f"  Homepage text truncated for {sum(r['homepage_text_truncated'] for r in rows)} account(s)")
     typer.echo(f"  Cost: ${total:.4f} total, ${total / len(rows):.4f} per account "
                f"(${100 * total / len(rows):.2f} per 100); tokens in {tokens_in:,}, out {tokens_out:,}")
+
+
+@app.command()
+def evaluate():
+    """Compare machine output (before any review corrections) with data/labels/ground_truth.csv
+    and write out/eval_report.md. Reports 'pending labels' until labels exist."""
+    _, conn = _open()
+    out = ROOT / "out" / "eval_report.md"
+    try:
+        summary = evaluation.run(conn, evaluation.LABELS, out)
+    except ValueError as e:
+        typer.echo(f"Labels file problem: {e}")
+        raise typer.Exit(1)
+    typer.echo(summary)
+    typer.echo(f"Wrote {out}")
 
 
 def _print_run(conn, run_id: str, include_test_set: bool) -> None:
