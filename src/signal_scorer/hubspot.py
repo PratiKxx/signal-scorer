@@ -278,14 +278,16 @@ def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Pa
 
 
 def find_duplicates(client: HubSpot) -> dict:
-    """Companies sharing an ss_domain_key or a domain. Should be empty after any number of runs."""
+    """Companies sharing an ss_domain_key or a domain. Domains are normalized first:
+    comparing raw text missed "retool.com" vs "www.retool.com" in the live adopt test."""
     by_key, by_domain = {}, {}
     for c in client.all_companies(["ss_domain_key", "domain"]):
         p = c.get("properties", {})
         if p.get("ss_domain_key"):
             by_key.setdefault(p["ss_domain_key"], []).append(c["id"])
-        if p.get("domain"):
-            by_domain.setdefault(p["domain"], []).append(c["id"])
+        domain = normalize_domain(p.get("domain"))
+        if domain:
+            by_domain.setdefault(domain, []).append(c["id"])
     return {"by_ss_domain_key": {k: v for k, v in by_key.items() if len(v) > 1},
             "by_domain": {k: v for k, v in by_domain.items() if len(v) > 1},
             "companies_with_domain": sum(len(v) for v in by_domain.values())}

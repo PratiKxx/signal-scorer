@@ -289,3 +289,10 @@ def test_failed_adopt_is_not_upserted(conn, hs, tmp_path):
     assert "cribl.io" not in report["hubspot_ids"]
     assert sum(1 for c in fake.companies.values() if "cribl" in (c.get("domain") or "")) == 1
     assert report["failed"][0]["message"].startswith("adopt failed")
+
+
+def test_duplicate_check_normalizes_domains(hs):
+    """Regression (live adopt test): raw-text grouping missed retool.com vs www.retool.com."""
+    fake, client = hs
+    a, b = fake.add_company(domain="retool.com"), fake.add_company(domain="www.retool.com")
+    assert find_duplicates(client)["by_domain"] == {"retool.com": [a, b]}

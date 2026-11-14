@@ -186,6 +186,17 @@ If stamping the key fails, that account is held back rather than upserted, since
 would create exactly the duplicate this step prevents. `sync --dry-run` prints every decision
 without writing.
 
+Live test, 2026-11-13: three companies were created by hand in HubSpot, then `sync` was run.
+
+| hand-made records | decision | result |
+|---|---|---|
+| Linear, domain `www.linear.app` | adopt | same record ID kept, `ss_domain_key=linear.app` stamped, scored A 87 |
+| Retool `retool.com` + Retool Inc `www.retool.com` | ambiguous | both untouched; review queue: `ambiguous_crm_match 366630724293, 366638635746` |
+
+Companies created: 0. The portal went from 34 records to 34. A second sync found Linear
+`keyed` and again created nothing. The test also caught a bug: `hubspot-check` compared raw
+domain text and missed `retool.com` vs `www.retool.com`; it now normalizes, the same as adopt.
+
 ## Evaluation design
 
 - **Fixed labels.** `docs/labeling_rubric.md` fixes 15 industries, 5 employee bands,
