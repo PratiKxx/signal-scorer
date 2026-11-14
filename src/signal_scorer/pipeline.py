@@ -13,7 +13,9 @@ from . import db
 from .budget import Budget
 from .config import Settings
 from .errors import StageSkipped
+from .hiring import fetch_hiring
 from .homepage import fetch_homepage
+from .techstack import detect_techstack
 from .http import Fetcher
 from .models import Account
 
@@ -34,8 +36,14 @@ class Stage:
     depends_on: tuple[str, ...] = ()
 
 
-# Phase 1 has one stage. Later phases append: hiring, techstack, research, enrich, score.
-STAGES = [Stage("homepage", fetch_homepage)]
+# Order matters: a stage runs after the ones it depends on. Hiring doesn't depend on the
+# homepage (job-board APIs work without it) but uses it for the careers-page scan if present.
+# Later phases append: research, enrich, score.
+STAGES = [
+    Stage("homepage", fetch_homepage),
+    Stage("hiring", fetch_hiring),
+    Stage("techstack", detect_techstack, depends_on=("homepage",)),
+]
 
 
 async def run_stage(ctx: Context, account: Account, stage: Stage) -> None:

@@ -1,0 +1,67 @@
+# Rules for turning job postings into hiring signals. Edit freely; no code changes needed.
+# All patterns are regular expressions, matched case-insensitively.
+
+# Each job goes into the FIRST bucket whose pattern matches its TITLE (order matters:
+# "Sales Engineer" is pre-sales, so sales is checked before engineering).
+# Titles that match nothing count as "other".
+role_buckets:
+  revops:
+    - 'revenue operations'
+    - '\brev ?ops\b'
+    - 'sales operations'
+    - '\bsales ops\b'
+    - '\bgtm operations\b'
+    - 'go[- ]to[- ]market operations'
+    - '\bdeal desk\b'
+    - 'sales enablement'
+  sales:
+    - '\bsales\b'
+    - 'account executive'
+    - 'account director'
+    - 'account manager'
+    - '\bsdr\b'
+    - '\bbdr\b'
+    - 'sales development'
+    - 'business development'
+  marketing:
+    - 'marketing'
+    - 'demand gen'
+    - '\bseo\b'
+    - '\bbrand\b'
+    - '\bcontent\b'
+  engineering:
+    - 'engineer'
+    - 'developer'
+    - '\bsre\b'
+    - 'devops'
+
+# A tool counts for a job if any pattern matches its title or description.
+# Only names that are unambiguous in job text: "Outreach" and "Apollo" are common words
+# (or a GraphQL library), so they need their domain.
+job_tools:
+  Salesforce: ['\bsalesforce\b', '\bsfdc\b']
+  HubSpot: ['\bhubspot\b']
+  Clay: ['\bclay\b']
+  Gong: ['\bgong\b']
+  Salesloft: ['\bsalesloft\b']
+  Outreach: ['\boutreach\.io\b']
+  Marketo: ['\bmarketo\b']
+  Pardot: ['\bpardot\b', 'account engagement']
+  ZoomInfo: ['\bzoominfo\b']
+  Apollo: ['\bapollo\.io\b']
+  6sense: ['\b6sense\b']
+  Sales Navigator: ['sales navigator']
+  Chili Piper: ['chili ?piper']
+
+# Job-board hosts we can't read but can at least name. Found on careers pages.
+other_ats:
+  workday: 'myworkdayjobs\.com'
+  smartrecruiters: 'smartrecruiters\.com'
+  icims: '\.icims\.com'
+  rippling: 'ats\.rippling\.com'
+  workable: 'apply\.workable\.com'
+  bamboohr: '\.bamboohr\.com/careers'
+  jobvite: 'jobs\.jobvite\.com'
+  teamtailor: '\.teamtailor\.com'
+  recruitee: '\.recruitee\.com'
+  personio: '\.jobs\.personio\.'

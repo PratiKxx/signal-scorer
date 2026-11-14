@@ -1,0 +1,128 @@
+# Tools we can spot in a homepage's raw HTML. To add one: give it a name, a category and
+# one or more regexes (case-insensitive). Prefer vendor script/CDN hosts: they're specific
+# and rarely appear by accident.
+#
+# Limitation: we read the HTML the server sends. Tools injected later by a tag manager or
+# a JavaScript app don't appear in it, so "not detected" never means "not used".
+
+- name: HubSpot
+  category: marketing_automation
+  patterns: ['js\.hs-scripts\.com', 'js\.hsforms\.net', 'js\.hs-analytics\.net', 'js\.hs-banner\.com', 'js\.hubspot\.com']
+- name: Marketo
+  category: marketing_automation
+  patterns: ['munchkin\.marketo\.net', 'mktoForms2', '\.marketo\.com/js/forms2']
+- name: Salesforce Pardot
+  category: marketing_automation
+  patterns: ['pi\.pardot\.com', 'go\.pardot\.com', 'piAId\s*=']
+- name: Eloqua
+  category: marketing_automation
+  patterns: ['\.eloqua\.com', 'elqCfg\.min\.js']
+- name: Salesforce (web-to-lead / chat)
+  category: crm
+  patterns: ['webto\.salesforce\.com', 'service\.force\.com/embeddedservice', '\.my\.salesforce\.com']
+- name: Segment
+  category: cdp
+  patterns: ['cdn\.segment\.com/analytics\.js', 'cdn\.segment\.io', 'segment\.com/v1/projects']
+- name: RudderStack
+  category: cdp
+  patterns: ['cdn\.rudderlabs\.com']
+- name: Google Analytics 4
+  category: analytics
+  patterns: ['googletagmanager\.com/gtag/js\?id=G-', 'gtag\(\s*["'']config["''],\s*["'']G-']
+- name: Google Tag Manager
+  category: tag_manager
+  # gtm.js?id= also catches first-party proxies (asana.com serves it from t-antenna.asana.com)
+  patterns: ['googletagmanager\.com/gtm\.js', 'gtm\.js\?id=']
+- name: Mixpanel
+  category: analytics
+  patterns: ['cdn\.mxpnl\.com', 'mixpanel\.init\(']
+- name: Amplitude
+  category: analytics
+  patterns: ['cdn\.amplitude\.com', 'amplitude\.getInstance\(\)\.init', 'cdn\.eu\.amplitude\.com']
+- name: Heap
+  category: analytics
+  patterns: ['cdn\.heapanalytics\.com', 'heap\.load\(']
+- name: Hotjar
+  category: analytics
+  patterns: ['static\.hotjar\.com']
+- name: FullStory
+  category: analytics
+  patterns: ['edge\.fullstory\.com', 'fullstory\.com/s/fs\.js']
+- name: Pendo
+  category: analytics
+  patterns: ['cdn\.pendo\.io']
+- name: Intercom
+  category: chat
+  patterns: ['widget\.intercom\.io', 'js\.intercomcdn\.com']
+- name: Drift
+  category: chat
+  patterns: ['js\.driftt\.com', 'drift\.load\(']
+- name: Qualified
+  category: chat
+  patterns: ['js\.qualified\.com']
+- name: Zendesk
+  category: chat
+  patterns: ['static\.zdassets\.com', 'zopim\.com']
+- name: Chili Piper
+  category: scheduling
+  patterns: ['js\.chilipiper\.com', 'chilipiper\.com/marketing\.js']
+- name: 6sense
+  category: intent_abm
+  patterns: ['j\.6sc\.co', 'b\.6sc\.co']
+- name: Demandbase
+  category: intent_abm
+  patterns: ['tag\.demandbase\.com', 'scripts\.demandbase\.com']
+- name: ZoomInfo
+  category: intent_abm
+  patterns: ['ws\.zoominfo\.com', 'js\.zi-scripts\.com']
+- name: Clearbit
+  category: intent_abm
+  patterns: ['tag\.clearbitscripts\.com', 'x\.clearbitjs\.com']
+- name: RB2B
+  category: intent_abm
+  patterns: ['b2bjsstore\.s3', 'rb2b\.com']
+- name: Warmly
+  category: intent_abm
+  patterns: ['opps-widget\.getwarmly\.com']
+- name: LinkedIn Insight Tag
+  category: ads
+  patterns: ['snap\.licdn\.com/li\.lms-analytics', '_linkedin_partner_id']
+- name: Meta Pixel
+  category: ads
+  patterns: ['connect\.facebook\.net/[a-z_A-Z]+/fbevents\.js']
+- name: Google Ads
+  category: ads
+  patterns: ['googleads\.g\.doubleclick\.net', 'gtag/js\?id=AW-', 'googleadservices\.com']
+- name: Optimizely
+  category: experimentation
+  patterns: ['cdn\.optimizely\.com']
+- name: VWO
+  category: experimentation
+  patterns: ['dev\.visualwebsiteoptimizer\.com']
+- name: OneTrust
+  category: consent
+  patterns: ['cdn\.cookielaw\.org', 'optanon']
+- name: Cookiebot
+  category: consent
+  patterns: ['consent\.cookiebot\.com']
+- name: Wistia
+  category: video
+  patterns: ['fast\.wistia\.(?:com|net)']
+- name: Vidyard
+  category: video
+  patterns: ['play\.vidyard\.com']
+- name: Navattic
+  category: demo
+  patterns: ['navattic\.com']
+- name: Webflow
+  category: cms
+  patterns: ['data-wf-site=', 'webflow\.js', 'assets\.website-files\.com']
+- name: WordPress
+  category: cms
+  patterns: ['/wp-content/', '/wp-includes/']
+- name: Contentful
+  category: cms
+  patterns: ['images\.ctfassets\.net']
+- name: Next.js
+  category: framework
+  patterns: ['__NEXT_DATA__', '/_next/static/']

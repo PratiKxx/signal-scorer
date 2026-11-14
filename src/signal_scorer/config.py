@@ -16,7 +16,7 @@ class HttpSettings(BaseModel):
     max_retries: int = 3
     retry_backoff_seconds: float = 1.0
     cache_ttl_hours: float = 168
-    max_body_chars: int = 2_000_000
+    max_body_chars: int = 20_000_000
 
 
 class Settings(BaseModel):

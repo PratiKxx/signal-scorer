@@ -11,7 +11,7 @@ http:
   max_retries: 3                  # attempts on network errors, 429 and 5xx
   retry_backoff_seconds: 1.0      # exponential: 1s, 2s, 4s ...
   cache_ttl_hours: 168            # reruns within a week reuse cached responses
-  max_body_chars: 2000000
+  max_body_chars: 20000000   # big job boards with full descriptions run to several MB
 
 # Hard ceiling on LLM spend for a single run, in US dollars. When the next call would
 # go over it, the run stops cleanly; the remaining stages are logged as skipped so

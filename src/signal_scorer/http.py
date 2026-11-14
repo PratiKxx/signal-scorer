@@ -47,6 +47,7 @@ class Fetcher:
         self.host_locks: dict[str, asyncio.Lock] = {}
         self.host_last_request: dict[str, float] = {}
         self.robots: dict[str, Protego | bool] = {}  # True/False = allow/disallow everything
+        self.crawl_delay: dict[str, float] = {}      # host -> seconds, from robots.txt
         self.network_requests = 0  # handy for tests and for "did the cache work?" checks
 
     async def __aenter__(self):
@@ -74,6 +75,10 @@ class Fetcher:
         origin = f"{parts.scheme}://{parts.netloc}"
         if origin not in self.robots:
             self.robots[origin] = await self._load_robots(origin)
+            rules = self.robots[origin]
+            delay = None if isinstance(rules, bool) else rules.crawl_delay(self.s.robots_token)
+            if delay:  # e.g. api.lever.co asks for 1s; never go faster than the site asks
+                self.crawl_delay[parts.hostname or ""] = float(delay)
         rules = self.robots[origin]
         return rules if isinstance(rules, bool) else rules.can_fetch(url, self.s.robots_token)
 
@@ -122,8 +127,9 @@ class Fetcher:
         """Keep at least per_host_interval_seconds between requests to the same host, so
         8 concurrent workers never hammer one site. Other hosts aren't held up."""
         lock = self.host_locks.setdefault(host, asyncio.Lock())
+        interval = max(self.s.per_host_interval_seconds, self.crawl_delay.get(host, 0.0))
         async with lock:
-            gap = self.host_last_request.get(host, 0.0) + self.s.per_host_interval_seconds - time.monotonic()
+            gap = self.host_last_request.get(host, 0.0) + interval - time.monotonic()
             if gap > 0:
                 await asyncio.sleep(gap)
             self.host_last_request[host] = time.monotonic()

@@ -96,7 +96,7 @@ def test_homepage_stage_records_title_and_falls_back_to_www(conn, settings):
         return httpx.Response(200, text="<html><title> Acme &amp; Co </title></html>",
                               headers={"content-type": "text/html"})
 
-    run_id = asyncio.run(run_pipeline(conn, settings, [Account(domain="nowww.com")], stages=STAGES,
+    run_id = asyncio.run(run_pipeline(conn, settings, [Account(domain="nowww.com")], stages=STAGES[:1],
                                       transport=httpx.MockTransport(handler)))
     assert log_rows(conn, run_id)[("nowww.com", "homepage")] == ("ok", None)
     result = db.get_result(conn, "nowww.com", "homepage")
@@ -107,7 +107,7 @@ def test_homepage_stage_records_title_and_falls_back_to_www(conn, settings):
 def test_homepage_stage_fails_with_reason_when_both_urls_fail(conn, settings):
     transport = httpx.MockTransport(lambda r: httpx.Response(404 if r.url.path == "/robots.txt" else 403,
                                                              headers={"content-type": "text/html"}))
-    run_id = asyncio.run(run_pipeline(conn, settings, [Account(domain="blocked.com")], stages=STAGES,
+    run_id = asyncio.run(run_pipeline(conn, settings, [Account(domain="blocked.com")], stages=STAGES[:1],
                                       transport=transport))
     status, error = log_rows(conn, run_id)[("blocked.com", "homepage")]
     assert status == "failed"
