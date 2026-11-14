@@ -12,7 +12,7 @@ import typer
 
 from . import db, evaluate as evaluation, hubspot, ingest, pipeline, review
 from .config import ROOT, load_settings, secret
-from .heldout import visible
+from .heldout import ATS_SLICE, visible
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Signal-based account scoring and enrichment.")
@@ -42,9 +42,16 @@ def run(
     limit: int = typer.Option(0, help="Only process the first N accounts (0 = all)"),
     refresh: bool = typer.Option(False, help="Ignore the HTTP cache (and stored LLM answers) and refetch"),
     max_spend: float = MAX_SPEND,
+    stages: str = typer.Option("", help="Comma-separated stages to run, e.g. homepage,hiring (default: all)"),
 ):
-    """Run every stage for every account in the CSV."""
+    """Run every stage (or just --stages) for every account in the CSV."""
     settings, conn = _open(max_spend)
+    names = [s.strip() for s in stages.split(",") if s.strip()]
+    unknown = set(names) - {s.name for s in pipeline.STAGES}
+    if unknown:
+        typer.echo(f"Unknown stage(s) {sorted(unknown)}; choose from {[s.name for s in pipeline.STAGES]}")
+        raise typer.Exit(1)
+    selected = [s for s in pipeline.STAGES if s.name in names] if names else pipeline.STAGES
     accounts, rejects = ingest.read_accounts(input)
     for line_no, raw, reason in rejects:
         typer.echo(f"  rejected line {line_no}: {raw!r} ({reason})")
@@ -53,7 +60,7 @@ def run(
     db.upsert_accounts(conn, accounts)
     typer.echo(f"Running {len(accounts)} accounts ({len(rejects)} rejected rows), "
                f"spend cap ${settings.max_spend_usd:.2f}...")
-    run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, refresh=refresh))
+    run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, stages=selected, refresh=refresh))
     _print_run(conn, run_id, include_test_set=False)
 
 
@@ -65,7 +72,7 @@ def retry_failed(max_spend: float = MAX_SPEND):
     "retry" replay the same failure without ever asking the server again.
     """
     settings, conn = _open(max_spend)
-    todo = pipeline.with_downstream(db.stages_to_retry(conn))
+    todo = pipeline.with_downstream(db.stages_to_retry(conn), ran=db.stages_ever_run(conn))
     if not todo:
         typer.echo("Nothing to retry: every stage's latest outcome is ok.")
         return
@@ -290,7 +297,7 @@ def evaluate():
     _, conn = _open()
     out = ROOT / "out" / "eval_report.md"
     try:
-        summary = evaluation.run(conn, evaluation.LABELS, out)
+        summary = evaluation.run(conn, evaluation.LABELS, out, slice_path=ATS_SLICE)
     except ValueError as e:
         typer.echo(f"Labels file problem: {e}")
         raise typer.Exit(1)

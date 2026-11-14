@@ -79,15 +79,21 @@ async def run_stage(ctx: Context, account: Account, stage: Stage) -> None:
     db.log_stage(ctx.conn, ctx.run_id, account.domain, stage.name, status, error, duration_ms)
 
 
-def with_downstream(todo: dict[str, set[str]], stages: list[Stage] = STAGES) -> dict[str, set[str]]:
-    """Rerunning a stage also reruns every stage after it. Otherwise a retried research
-    stage would succeed while `enrich` kept its old result built without research."""
+def with_downstream(todo: dict[str, set[str]], stages: list[Stage] = STAGES,
+                    ran: dict[str, set[str]] | None = None) -> dict[str, set[str]]:
+    """Rerunning a stage also reruns the stages after it. Otherwise a retried research
+    stage would succeed while `enrich` kept its old result built without research.
+    With `ran` (domain -> stages that have ever run), only stages that already ran are
+    added, so an account run with --stages homepage,hiring never picks up paid research."""
     order = [s.name for s in stages]
     out = {}
     for domain, names in todo.items():
         positions = [order.index(n) for n in names if n in order]
         if positions:
-            out[domain] = set(order[min(positions):])
+            downstream = set(order[min(positions):])
+            if ran is not None:
+                downstream = {n for n in downstream if n in names or n in ran.get(domain, set())}
+            out[domain] = downstream
     return out
 
 

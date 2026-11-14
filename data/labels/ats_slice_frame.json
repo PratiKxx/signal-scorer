@@ -1,0 +1,10 @@
+{
+  "frame_url": "https://yc-oss.github.io/api/companies/all.json",
+  "fetched_on": "2026-11-13",
+  "frame_sha256": "caaff1f28ef4d6e8759f2c901fc88a8fafe8400214016cfe8700cb544fec513e",
+  "companies_in_source": 6394,
+  "frame_size_after_filters": 742,
+  "filters": "status=Active, industry=B2B, has website, team_size>=11, not in dev/test/adopt sets",
+  "seed": 20261113,
+  "sample_size": 30
+}

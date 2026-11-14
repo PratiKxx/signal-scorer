@@ -230,3 +230,9 @@ def test_changed_evidence_or_model_asks_again(conn, settings):
 def test_retrying_a_stage_reruns_everything_after_it():
     assert with_downstream({"a.com": {"research"}}) == {"a.com": {"research", "enrich", "score"}}
     assert with_downstream({"a.com": {"homepage"}})["a.com"] == {s.name for s in STAGES}
+
+
+def test_retry_never_adds_stages_an_account_never_ran():
+    """An account run with --stages homepage,hiring must not pick up paid research on retry."""
+    ran = {"a.com": {"homepage", "hiring"}}
+    assert with_downstream({"a.com": {"homepage"}}, ran=ran) == {"a.com": {"homepage", "hiring"}}

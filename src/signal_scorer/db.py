@@ -162,6 +162,13 @@ def stages_to_retry(conn) -> dict[str, set[str]]:
     return todo
 
 
+def stages_ever_run(conn) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for r in conn.execute("SELECT DISTINCT domain, stage FROM run_log"):
+        out.setdefault(r["domain"], set()).add(r["stage"])
+    return out
+
+
 def latest_run_id(conn) -> str | None:
     row = conn.execute("SELECT run_id FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
     return row["run_id"] if row else None

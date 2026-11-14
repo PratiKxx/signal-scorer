@@ -144,3 +144,25 @@ def test_blank_labels_report_pending(conn, tmp_path):
 def test_the_real_label_file_is_still_blank_or_valid():
     """Guards the real file without reading any results: just parses it."""
     ev.load_labels(ev.LABELS)
+
+
+def test_ats_slice_metrics(conn, tmp_path):
+    db.save_result(conn, "s1-test.com", "hiring", {"ats": "ashby"})
+    db.save_result(conn, "s2-test.com", "hiring", {"ats": None})
+    db.save_result(conn, "s3-test.com", "hiring", {"ats": "greenhouse"})
+    p = tmp_path / "slice.csv"
+    p.write_text("domain,ats,notes\ns1-test.com,ashby,\ns2-test.com,none,\ns3-test.com,lever,\ns4-test.com,,\n",
+                 encoding="utf-8")
+    m = ev.slice_metrics(conn, ev.load_labels(p))
+    assert m["labeled"] == 3 and (m["accuracy"]["k"], m["accuracy"]["n"]) == (1, 3)
+    assert m["not_found_labeled_none"] == 1
+    assert m["confusion"]["cells"]["lever"]["greenhouse"] == 1
+
+
+def test_report_includes_slice_section(conn, tmp_path):
+    labels, slice_ = tmp_path / "l.csv", tmp_path / "s.csv"
+    write_labels(labels, [{"domain": "one-test.com"}])
+    slice_.write_text("domain,ats,notes\ns1-test.com,,\n", encoding="utf-8")
+    summary = ev.run(conn, labels, tmp_path / "r.md", slice_path=slice_)
+    assert "ATS slice: pending labels" in summary
+    assert "ATS detection on the random slice" in (tmp_path / "r.md").read_text(encoding="utf-8")

@@ -36,8 +36,21 @@ def use_db(tmp_path, monkeypatch):
     return conn
 
 
-def test_label_file_defines_84_held_out_domains():
-    assert len(heldout.test_set_domains()) == 84 and DEV_DOMAIN not in heldout.test_set_domains()
+def test_held_out_sets_are_84_test_plus_30_slice_and_disjoint():
+    test, slice_ = heldout._domains(heldout.LABELS), heldout._domains(heldout.ATS_SLICE)
+    assert (len(test), len(slice_)) == (84, 30) and not test & slice_
+    assert heldout.test_set_domains() == test | slice_ and DEV_DOMAIN not in heldout.test_set_domains()
+
+
+def test_ats_slice_template_is_blind():
+    import csv
+    with heldout.ATS_SLICE.open(newline="", encoding="utf-8-sig") as f:
+        assert next(csv.reader(f)) == ["domain", "ats", "notes"]
+
+
+def test_unknown_stage_name_is_rejected():
+    r = runner.invoke(cli.app, ["run", "--stages", "homepage,typo"])
+    assert r.exit_code == 1 and "Unknown stage" in r.output
 
 
 def test_display_commands_hide_the_test_set(tmp_path, monkeypatch):

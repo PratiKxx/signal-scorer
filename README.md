@@ -60,7 +60,7 @@ uv run pytest                  # no network: recorded fixtures and mocked APIs
 
 | command | what it does |
 |---|---|
-| `run [--input CSV] [--limit N] [--refresh] [--max-spend USD]` | every stage for every account |
+| `run [--input CSV] [--limit N] [--refresh] [--max-spend USD] [--stages a,b]` | every stage (or the listed ones) for every account |
 | `retry-failed [--max-spend USD]` | rerun stages whose last outcome was failed or skipped, and everything after them |
 | `status [RUN_ID]` | counts per stage and status, and each non-ok item with its error |
 | `show DOMAIN` | one enriched record: value, source, confidence, quote, and why earlier sources lost |
@@ -212,6 +212,10 @@ domain text and missed `retool.com` vs `www.retool.com`; it now normalizes, the 
   signatures, rules, the ICP and prompts were tuned. The 84 test accounts
   (`data/labels/ground_truth.csv`) were never tuned on, were labeled blind from a template
   showing no pipeline output, and are hidden from every display command and never synced.
+- **A random ATS slice.** Because the test set was sourced from companies known to use
+  Greenhouse or Lever, 30 more B2B domains were drawn at random from the Y Combinator
+  directory (seeded, reproducible; see `docs/ats_slice.md`) and labeled for ATS only, blind.
+  The report shows ATS detection on both sets.
 - **Machine only.** The eval rebuilds each record with no review corrections.
 - **Uncertainty.** Every rate has a 95% Wilson interval. At n ~ 84 that's roughly
   +/-10 points around 50%.
@@ -222,8 +226,8 @@ domain text and missed `retool.com` vs `www.retool.com`; it now normalizes, the 
 
 ## Results
 
-**Pending labels.** `evaluate` runs once the 84 test accounts are hand-labeled. No accuracy
-number is claimed until then.
+**Pending labels.** `evaluate` runs once the 84 test accounts and the 30-account ATS slice
+are hand-labeled. No accuracy number is claimed until then.
 
 ## Cost
 
@@ -251,16 +255,16 @@ answers and cost $0. A per-run spend cap (`max_spend_usd`, default $2, overridab
 - **Subdomains are kept** (`app.foo.com` stays distinct from `foo.com`) because there's no public-suffix list; `foo.co.uk` would otherwise break.
 - **Adopt reads every company** via the list endpoint. Fine for small and mid-size portals; very large CRMs would need a domain-filtered query, with search lag in mind. HubSpot's additional-domains field isn't checked.
 - **Acquired companies.** Postings of companies now owned by a larger one (e.g. Salesforce) name the parent in role-specific wording that the template filter can't remove.
-- **The test-set accounts were sourced from companies known to use Greenhouse or Lever**, so ATS detection on a random list will likely be worse than measured here.
+- **The test-set accounts were sourced from companies known to use Greenhouse or Lever**, which flatters ATS detection. The random ATS slice exists to measure that, but its frame (YC B2B startups) has its own lean toward modern ATSs, and n = 30 is small.
 - **Small n.** 84 labels gives wide intervals; treat the results as an estimate, not a benchmark.
 
 ## Repository layout
 
 ```
 config/           settings.yaml, icp.yaml, hiring.yaml, tech_signatures.yaml
-data/             sample_accounts.csv (dev), labels/ground_truth.csv (test)
-docs/             labeling_rubric.md
-scripts/          record_fixtures.py, hubspot_live_test.py
+data/             sample_accounts.csv (dev), labels/ground_truth.csv (test), labels/ats_slice.csv (ATS slice)
+docs/             labeling_rubric.md, ats_slice.md
+scripts/          record_fixtures.py, hubspot_live_test.py, make_ats_slice.py
 src/signal_scorer/
   ingest.py       domain normalization, dedupe
   http.py         cached, polite, retrying fetcher
@@ -270,6 +274,6 @@ src/signal_scorer/
   review.py       queue + corrections
   hubspot.py      schema, adopt, upsert, duplicate check
   evaluate.py     metrics, Wilson intervals, report
-  heldout.py      keeps the test set out of sight and out of HubSpot
-tests/            162 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
+  heldout.py      keeps the test set and ATS slice out of sight and out of HubSpot
+tests/            172 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
 ```

@@ -228,10 +228,55 @@ def render(m: dict) -> str:
     return "\n".join(lines)
 
 
-def run(conn, labels_path: Path, out_path: Path) -> str:
+def slice_metrics(conn, labels: dict[str, dict]) -> dict:
+    """ATS detection on the random slice: only the hiring stage matters here."""
+    pairs = []
+    for d, lab in labels.items():
+        if not lab["ats"]:
+            continue
+        hiring = db.get_result(conn, d, "hiring")
+        if hiring is None:
+            reason = "not_run" if db.latest_status(conn, d, "hiring") is None else "hiring_failed"
+            pairs.append((lab["ats"], {"value": None, "null_reason": reason}))
+        else:
+            ats = hiring.get("ats")
+            pairs.append((lab["ats"], {"value": ats, "null_reason": None if ats else "not_found"}))
+    m = field_metrics(pairs)
+    m["not_found_rate"] = rate(sum(1 for _, x in pairs if x["null_reason"] == "not_found"), len(pairs))
+    m["not_found_labeled_none"] = sum(1 for lab, x in pairs if x["null_reason"] == "not_found" and lab == "none")
+    m["confusion"] = confusion(pairs, LABEL_VALUES["ats"])
+    return m
+
+
+def render_slice(m: dict, test_ats: dict | None) -> str:
+    lines = ["", "## ATS detection on the random slice", "",
+             "30 B2B companies drawn at random from the Y Combinator directory (docs/ats_slice.md), "
+             "not chosen for their job board. The test set was sourced from companies known to use "
+             "Greenhouse or Lever, so this is the fairer ATS number.", ""]
+    if m["labeled"] == 0:
+        return "\n".join(lines + ["**Pending labels.**"])
+    lines += [f"- Accuracy (not found = wrong): {pct(m['accuracy'])}",
+              f"- Accuracy where a board was named: {pct(m['accuracy_when_answered'])}",
+              f"- Board not found: {pct(m['not_found_rate'])}; of those, labeled `none`: {m['not_found_labeled_none']}"]
+    if test_ats and test_ats["labeled"]:
+        lines.append(f"- For comparison, test set accuracy (not found = wrong): {pct(test_ats['accuracy'])}")
+    cm = m["confusion"]
+    lines += ["", "| label \\ machine | " + " | ".join(cm["cols"]) + " |", "|---|" + "---|" * len(cm["cols"])]
+    for r in cm["rows"]:
+        lines.append(f"| **{r}** | " + " | ".join(str(cm["cells"][r][c]) for c in cm["cols"]) + " |")
+    return "\n".join(lines)
+
+
+def run(conn, labels_path: Path, out_path: Path, slice_path: Path | None = None) -> str:
     metrics = evaluate(conn, load_labels(labels_path))
+    report = render(metrics)
+    messages = ([f"Evaluated {metrics['accounts_labeled']} labeled test account(s)."] if metrics["accounts_labeled"]
+                else ["Pending labels: data/labels/ground_truth.csv has no labels yet. Nothing to measure."])
+    if slice_path is not None and slice_path.exists():
+        sm = slice_metrics(conn, load_labels(slice_path))
+        report += "\n" + render_slice(sm, metrics["fields"]["ats"] if metrics["accounts_labeled"] else None)
+        messages.append(f"ATS slice: {sm['labeled']} labeled." if sm["labeled"]
+                        else "ATS slice: pending labels (data/labels/ats_slice.csv).")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(render(metrics), encoding="utf-8")
-    if metrics["accounts_labeled"] == 0:
-        return "Pending labels: data/labels/ground_truth.csv has no labels yet. Nothing to measure."
-    return f"Evaluated {metrics['accounts_labeled']} labeled account(s)."
+    out_path.write_text(report, encoding="utf-8")
+    return " ".join(messages)
