@@ -5,6 +5,7 @@ The rule that makes the output trustworthy: no quote, no value. Every quote is c
 against the text we actually sent; if it isn't there, the field is nulled, however
 confident the model was. The LLM never scores; it only extracts.
 """
+import hashlib
 import html
 import json
 import re
@@ -168,6 +169,13 @@ async def research_company(account, ctx) -> dict:
         db.get_result(ctx.conn, account.domain, "hiring"),
         db.get_result(ctx.conn, account.domain, "techstack"), s.max_input_chars)
 
+    # Same model + byte-identical evidence = same question: reuse the stored answer instead
+    # of paying again. Any change to the homepage, signals or model asks afresh.
+    evidence_sha = hashlib.sha256(f"{s.model}\n{SYSTEM}\n{evidence}".encode("utf-8")).hexdigest()
+    previous = db.get_result(ctx.conn, account.domain, "research")
+    if previous and previous.get("evidence_sha") == evidence_sha and not ctx.fetcher.refresh:
+        return previous
+
     # Worst case: ~1 token per 3 characters in, every allowed output token used.
     # Reserve only once we hold an API slot: reserving while queued made 27 waiting
     # accounts hold $2.70 of reservations for 4 running calls, and stopped the run early.
@@ -204,6 +212,7 @@ async def research_company(account, ctx) -> dict:
 
     return {
         "model": response.model,
+        "evidence_sha": evidence_sha,
         "fields": validate(answer, evidence),
         "input_chars": len(evidence),
         "homepage_text_truncated": truncated,

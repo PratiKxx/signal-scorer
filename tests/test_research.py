@@ -212,6 +212,21 @@ def test_unknown_fallback_model_is_priced_at_the_most_expensive_rate(conn, setti
         (3000 * top.input + 500 * top.output) / 1_000_000
 
 
+def test_rerun_with_same_evidence_reuses_the_answer_without_paying(conn, settings):
+    client = FakeClient(GOOD_PAYLOAD)
+    run(conn, settings, client)
+    run(conn, settings, client)
+    assert len(client.calls) == 1
+
+
+def test_changed_evidence_or_model_asks_again(conn, settings):
+    client = FakeClient(GOOD_PAYLOAD)
+    run(conn, settings, client)
+    settings.llm.model = "claude-sonnet-5-5"
+    run(conn, settings, client)
+    assert len(client.calls) == 2
+
+
 def test_retrying_a_stage_reruns_everything_after_it():
-    assert with_downstream({"a.com": {"research"}}) == {"a.com": {"research", "enrich"}}
+    assert with_downstream({"a.com": {"research"}}) == {"a.com": {"research", "enrich", "score"}}
     assert with_downstream({"a.com": {"homepage"}})["a.com"] == {s.name for s in STAGES}

@@ -49,7 +49,9 @@ class Settings(BaseModel):
     db_path: str = "data/signal_scorer.db"
 
     def db_file(self) -> Path:
-        return ROOT / self.db_path
+        """SIGNAL_SCORER_DB points a command at another database, e.g. a scratch copy
+        for trying review commands without touching the real one."""
+        return Path(os.environ.get("SIGNAL_SCORER_DB") or ROOT / self.db_path)
 
 
 def secret(name: str) -> str | None:

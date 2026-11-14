@@ -1,11 +1,12 @@
 """Command-line entry point. Commands only parse arguments and print; logic lives elsewhere."""
 import asyncio
+import csv
 import json
 from pathlib import Path
 
 import typer
 
-from . import db, ingest, pipeline
+from . import db, ingest, pipeline, review
 from .config import ROOT, load_settings
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
@@ -63,6 +64,88 @@ def status(run_id: str = typer.Argument(None, help="Defaults to the latest run")
         typer.echo("No runs yet.")
         return
     _print_run(conn, run_id)
+
+
+@app.command()
+def scores():
+    """Ranked table of scored accounts; also writes out/scored_accounts.csv."""
+    _, conn = _open()
+    rows = []
+    for (domain,) in conn.execute("SELECT domain FROM results WHERE stage = 'score'"):
+        s = db.get_result(conn, domain, "score")
+        rows.append({"domain": domain, "score": s["score"], "tier": s["tier"],
+                     "provisional": s["provisional"], "unknown": ", ".join(s["unknown"]),
+                     "reasons": " | ".join(s["reasons"])})
+    rows.sort(key=lambda r: (review.TIER_ORDER[r["tier"]], -r["score"], r["domain"]))
+    for r in rows:
+        flag = " (provisional)" if r["provisional"] else ""
+        typer.echo(f"  {r['tier']:<3}{r['score']:>4}  {r['domain']:<20}{flag}")
+        for reason in r["reasons"].split(" | "):
+            typer.echo(f"         {reason}")
+    out = ROOT / "out" / "scored_accounts.csv"
+    out.parent.mkdir(exist_ok=True)
+    with out.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["domain"])
+        writer.writeheader()
+        writer.writerows(rows)
+    typer.echo(f"\nWrote {out}")
+
+
+review_app = typer.Typer(no_args_is_help=True, help="Review low-confidence fields.")
+app.add_typer(review_app, name="review")
+
+
+@review_app.command("list")
+def review_list():
+    """Show the review queue (fields below review_threshold) and write out/review_queue.csv."""
+    settings, conn = _open()
+    rows = review.build_queue(conn, settings.review_threshold)
+    for r in rows:
+        typer.echo(f"  [{r['tier'] or '-'} {r['score'] if r['score'] is not None else '-':>3}] "
+                   f"{r['domain']:<18} {r['field']:<15} {str(r['value'] or '-')[:28]:<28} {r['why']}")
+    out = ROOT / "out" / "review_queue.csv"
+    review.write_queue(rows, out)
+    typer.echo(f"\n{len(rows)} item(s); wrote {out}")
+
+
+def _apply_review(conn, settings, domain: str) -> None:
+    """Re-enrich and re-score one account so a decision shows up immediately. No LLM call."""
+    accounts = db.load_accounts(conn, [domain])
+    run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, llm=None,
+                                               only={domain: {"enrich", "score"}}))
+    s = db.get_result(conn, domain, "score")
+    typer.echo(f"  {domain}: now {s['tier']} {s['score']} (run {run_id})")
+
+
+@review_app.command("approve")
+def review_approve(domain: str, field: str, note: str = typer.Option("approved", help="Why")):
+    """Confirm the current value is right. It's locked in and leaves the queue."""
+    settings, conn = _open()
+    domain = ingest.normalize_domain(domain) or domain
+    value = review.current_value(conn, domain, field)
+    if value is None:
+        typer.echo(f"{domain} {field} has no value to approve; use `review correct` to set one.")
+        raise typer.Exit(1)
+    review.save_override(conn, domain, field, value, note)
+    typer.echo(f"Approved {domain} {field} = {value!r}")
+    _apply_review(conn, settings, domain)
+
+
+@review_app.command("correct")
+def review_correct(domain: str, field: str, value: str,
+                   note: str = typer.Option("", help="Where you checked, e.g. 'LinkedIn: 201-500'")):
+    """Replace a value. Corrections override the model on every later run."""
+    settings, conn = _open()
+    domain = ingest.normalize_domain(domain) or domain
+    try:
+        review.check_value(field, value)
+        before = review.current_value(conn, domain, field)
+    except ValueError as e:
+        typer.echo(f"Not saved: {e}")
+        raise typer.Exit(1)
+    review.save_override(conn, domain, field, value, note or "corrected by reviewer")
+    typer.echo(f"Corrected {domain} {field}: {before!r} -> {value!r}")
+    _apply_review(conn, settings, domain)
 
 
 @app.command()

@@ -1,0 +1,56 @@
+# Ideal customer profile. The scorer reads only this file; no weights live in code.
+#
+# Who we sell to (the same ICP the labeling rubric fixed before any labels were made):
+#   a revenue-intelligence tool for B2B software companies that are actively building
+#   their go-to-market team. Sweet spot: 51-1000 employees.
+#
+# Tune on the dev set (data/sample_accounts.csv) only, never on the labeled test set.
+
+tiers:            # checked top-down; disqualified accounts are DQ regardless of score
+  A: 70
+  B: 45           # below B is C
+
+# Must-haves cap the best tier an account can reach, whatever its points (the rubric's
+# tier definitions). Without this, tool points let an account with no buying signal at
+# all reach A. Points still decide the tier within the cap and rank accounts.
+tier_caps:
+  required_for_b: [b2b, software]          # missing either -> at most C
+  required_for_a: [gtm_hiring, mid_size]   # missing one -> at most B; missing both -> C
+                                           # mid_size: 51-1000 employees, or the size proxy
+
+disqualify:
+  business_models: [B2C]
+  employee_bands: ["1-10"]
+  # Direct competitors: they sell revenue or conversation intelligence themselves.
+  competitor_domains: [gong.io, clari.com, people.ai, avoma.com, revenue.io, chorus.ai]
+
+points:           # max total = 100 (a test checks this)
+  business_model:
+    B2B: 20
+    both: 12
+  software_industry: 10             # any industry except the ones below
+  not_software_industries: [hardware_devices, other]
+
+  gtm_hiring:                       # open sales / revops / marketing roles
+    any_gtm_role: 15
+    five_plus_gtm_roles: 10
+    any_revops_role: 5              # RevOps owns the revenue tool stack: our buyer
+
+  employee_band:
+    "51-200": 25
+    "201-1000": 25
+    "11-50": 8
+    "1000+": 5
+  # Homepages almost never state headcount (0/27 on the dev set), so when the band is
+  # unknown we fall back to open roles as a rough size signal, at half weight. The
+  # reason line says "proxy" so nobody mistakes it for a known headcount.
+  size_proxy:
+    enabled: true
+    min_open_roles: 5
+    max_open_roles: 60      # dev-set judgment: 109-346 open roles were all 1000+ companies
+    points: 12
+
+  crm_in_use: 10                    # Salesforce or HubSpot named in job posts or on the homepage
+  crm_tools: [Salesforce, HubSpot]
+  sales_stack: 5                    # already buys GTM tooling
+  sales_stack_tools: [Outreach, Salesloft, ZoomInfo, Apollo, 6sense, Clay, Sales Navigator, Chili Piper, Qualified, Demandbase, Clearbit, Warmly, RB2B]

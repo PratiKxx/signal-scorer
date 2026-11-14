@@ -20,6 +20,7 @@ from .homepage import fetch_homepage
 from .http import Fetcher
 from .models import Account
 from .research import research_company
+from .scoring import score_account
 from .techstack import detect_techstack
 
 
@@ -51,6 +52,7 @@ STAGES = [
     Stage("techstack", detect_techstack, depends_on=("homepage",)),
     Stage("research", research_company, depends_on=("homepage",)),
     Stage("enrich", enrich_account),
+    Stage("score", score_account, depends_on=("enrich",)),
 ]
 
 
