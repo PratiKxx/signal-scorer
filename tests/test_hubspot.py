@@ -215,7 +215,7 @@ def test_plan_adoption_decisions():
         {"id": "5", "properties": {"domain": None}},
     ]
     plan = hubspot.plan_adoption(companies, ["linear.app", "retool.com", "gong.io", "new.com"])
-    assert plan == {"linear.app": {"action": "adopt", "ids": ["1"]},
+    assert {d: {"action": p["action"], "ids": p["ids"]} for d, p in plan.items()} == {"linear.app": {"action": "adopt", "ids": ["1"]},
                     "retool.com": {"action": "ambiguous", "ids": ["2", "3"]},
                     "gong.io": {"action": "keyed", "ids": ["4"]},
                     "new.com": {"action": "create", "ids": []}}
@@ -253,7 +253,7 @@ def test_after_the_duplicate_is_merged_the_rerun_adopts_and_clears_review(conn, 
     sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
     del fake.companies[b]  # a person merged the two in HubSpot
     report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
-    assert report["adoption"]["cribl.io"] == {"action": "adopt", "ids": [a]}
+    assert (report["adoption"]["cribl.io"]["action"], report["adoption"]["cribl.io"]["ids"]) == ("adopt", [a])
     assert db.get_review_items(conn) == []
 
 
@@ -271,7 +271,7 @@ def test_dry_run_shows_adopt_decisions_without_writing(conn, hs, tmp_path):
     one = fake.add_company(domain="cribl.io")
     fake.add_company(domain="lattice.com"), fake.add_company(domain="lattice.com")
     report = sync(conn, client, dry_run=True, min_tier="DQ", out_dir=tmp_path)
-    assert report["adoption"]["cribl.io"] == {"action": "adopt", "ids": [one]}
+    assert (report["adoption"]["cribl.io"]["action"], report["adoption"]["cribl.io"]["ids"]) == ("adopt", [one])
     assert report["adoption"]["lattice.com"]["action"] == "ambiguous"
     assert {m for m, _ in fake.calls} == {"GET"}
     assert db.get_review_items(conn) == []  # a dry run doesn't touch the review queue either
@@ -296,3 +296,46 @@ def test_duplicate_check_normalizes_domains(hs):
     fake, client = hs
     a, b = fake.add_company(domain="retool.com"), fake.add_company(domain="www.retool.com")
     assert find_duplicates(client)["by_domain"] == {"retool.com": [a, b]}
+
+
+# --- built-in fields on records that already exist ------------------------------------
+
+def test_adopted_record_keeps_the_values_a_person_typed(conn, hs, tmp_path):
+    """Regression (live adopt test): the upsert rewrote a rep's www.linear.app to linear.app."""
+    fake, client = hs
+    seed(conn)
+    hand_made = fake.add_company(domain="www.cribl.io", name="Cribl Inc. (typed by a rep)")
+    report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    rec = fake.companies[hand_made]
+    assert (rec["domain"], rec["name"]) == ("www.cribl.io", "Cribl Inc. (typed by a rep)")
+    assert (rec["ss_domain_key"], rec["tier"], rec["signal_score"]) == ("cribl.io", "B", "70")  # ours still written
+    assert report["kept_builtin"]["cribl.io"] == ["domain", "name"]
+
+
+def test_empty_builtin_field_on_an_existing_record_is_filled(conn, hs, tmp_path):
+    fake, client = hs
+    seed(conn)
+    hand_made = fake.add_company(domain="cribl.io", name="")
+    sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    assert fake.companies[hand_made]["name"] == "Cribl"          # was empty -> filled
+    assert fake.companies[hand_made]["domain"] == "cribl.io"     # was filled -> unchanged
+
+
+def test_later_runs_also_leave_builtin_fields_alone(conn, hs, tmp_path):
+    """Once adopted, the record is 'keyed', and the rule still applies on every rerun."""
+    fake, client = hs
+    seed(conn)
+    hand_made = fake.add_company(domain="www.cribl.io", name="Cribl Inc.")
+    sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    again = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    assert again["adoption"]["cribl.io"]["action"] == "keyed"
+    assert (fake.companies[hand_made]["domain"], fake.companies[hand_made]["name"]) == ("www.cribl.io", "Cribl Inc.")
+
+
+def test_new_records_get_every_field(conn, hs, tmp_path):
+    fake, client = hs
+    seed(conn)
+    report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    cid = report["hubspot_ids"]["cribl.io"]
+    assert (fake.companies[cid]["domain"], fake.companies[cid]["name"]) == ("cribl.io", "Cribl")
+    assert report["kept_builtin"] == {}

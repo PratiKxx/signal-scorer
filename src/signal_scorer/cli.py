@@ -214,6 +214,9 @@ def sync(dry_run: bool = typer.Option(False, "--dry-run", help="Show what would 
                 typer.echo(f"    {verb}adopt   {d:<20} HubSpot record {p['ids'][0]} (has this domain, no ss_domain_key)")
             elif p["action"] == "ambiguous":
                 typer.echo(f"    {verb}skip    {d:<20} {len(p['ids'])} records share this domain: {p['ids']} -> review queue")
+        if report["kept_builtin"]:
+            typer.echo(f"  built-in fields left as the CRM has them (already filled): "
+                       f"{len(report['kept_builtin'])} record(s)")
     elif client is None:
         typer.echo("  existing-record check: skipped (no token, so the CRM wasn't read)")
     if not dry_run:

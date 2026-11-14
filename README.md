@@ -186,6 +186,12 @@ If stamping the key fails, that account is held back rather than upserted, since
 would create exactly the duplicate this step prevents. `sync --dry-run` prints every decision
 without writing.
 
+**Fields a person typed are theirs.** On any record that already exists (adopted, or created
+by an earlier sync), the sync always writes its own properties (`ss_domain_key`,
+`signal_score`, `tier`, `score_reasons`, `last_enriched_at`) but fills HubSpot's built-in
+fields (`domain`, `name`) only if they're empty. It never overwrites them. New records get
+every field.
+
 Live test, 2026-11-13: three companies were created by hand in HubSpot, then `sync` was run.
 
 | hand-made records | decision | result |

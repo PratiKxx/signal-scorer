@@ -36,6 +36,7 @@ PROPERTIES = [
      "description": "When signal-scorer last enriched this account."},
 ]
 TIER_RANK = {"A": 0, "B": 1, "C": 2, "DQ": 3}
+BUILTIN_FIELDS = ("domain", "name")  # HubSpot's own fields that we ever send
 
 
 class SyncError(Exception):
@@ -192,9 +193,10 @@ def plan_adoption(companies: list[dict], domains: list[str]) -> dict[str, dict]:
     HubSpot's own domain field is normalized the same way as our input ("https://www.
     Retool.com/" -> "retool.com"), so a hand-typed record still matches.
     """
-    keyed, unkeyed = {}, {}
+    keyed, unkeyed, props_by_id = {}, {}, {}
     for c in companies:
         p = c.get("properties", {})
+        props_by_id[c["id"]] = p
         if p.get("ss_domain_key"):
             keyed.setdefault(p["ss_domain_key"], []).append(c["id"])
         else:
@@ -208,7 +210,17 @@ def plan_adoption(companies: list[dict], domains: list[str]) -> dict[str, dict]:
         else:
             ids = unkeyed.get(d, [])
             plan[d] = {"action": {0: "create", 1: "adopt"}.get(len(ids), "ambiguous"), "ids": ids}
+        if plan[d]["action"] in ("keyed", "adopt"):
+            plan[d]["existing"] = {f: props_by_id[plan[d]["ids"][0]].get(f) for f in BUILTIN_FIELDS}
     return plan
+
+
+def protect_builtin_fields(properties: dict, existing: dict) -> tuple[dict, list[str]]:
+    """On a record that already exists, fill a HubSpot built-in field (domain, name) only
+    if it's empty. A value a person typed is theirs: the live adopt test showed our upsert
+    rewriting a rep's "www.linear.app" to "linear.app". Our own properties are always written."""
+    kept = [f for f in BUILTIN_FIELDS if f in properties and (existing.get(f) or "").strip()]
+    return {k: v for k, v in properties.items() if k not in kept}, kept
 
 
 def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Path,
@@ -220,7 +232,7 @@ def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Pa
     Either way the exact payload goes to out/hubspot_payload.json for inspection."""
     inputs = build_inputs(conn, min_tier)
     report = {"dry_run": dry_run, "accounts": len(inputs), "schema": {}, "adoption": {}, "created": 0,
-              "updated": 0, "adopted": 0, "ambiguous": [], "failed": [], "hubspot_ids": {}}
+              "updated": 0, "adopted": 0, "ambiguous": [], "failed": [], "hubspot_ids": {}, "kept_builtin": {}}
 
     if dry_run:
         for spec in [GROUP, *PROPERTIES]:
@@ -238,7 +250,13 @@ def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Pa
 
     # --- adopt: runs after the schema exists, because adopting writes ss_domain_key ----
     if client is not None:
-        plan = plan_adoption(client.all_companies(["domain", "ss_domain_key"]), [i["id"] for i in inputs])
+        plan = plan_adoption(client.all_companies(["ss_domain_key", *BUILTIN_FIELDS]), [i["id"] for i in inputs])
+        for item in inputs:
+            existing = plan[item["id"]].get("existing")
+            if existing is not None:
+                item["properties"], kept = protect_builtin_fields(item["properties"], existing)
+                if kept:
+                    report["kept_builtin"][item["id"]] = kept
         report["adoption"] = plan
         held_back = {d for d, p in plan.items() if p["action"] == "ambiguous"}  # never upserted
         report["ambiguous"] = sorted(held_back)
