@@ -69,7 +69,8 @@ uv run pytest                  # no network: recorded fixtures and mocked APIs
 | `review list` / `review approve DOMAIN FIELD` / `review correct DOMAIN FIELD VALUE` | the human-in-the-loop queue |
 | `sync [--dry-run] [--min-tier A]` | adopt existing CRM records, then upsert into HubSpot |
 | `hubspot-check` | count HubSpot companies sharing a key or domain (should be 0) |
-| `evaluate` | accuracy vs `data/labels/ground_truth.csv` -> `out/eval_report.md` |
+| `label` | blind labeling tool in your browser (see "How to label") |
+| `evaluate` | accuracy vs `data/labels/ground_truth.csv` and the ATS slice -> `out/eval_report.md` |
 
 Runtime settings are in `config/settings.yaml`, the ICP in `config/icp.yaml`, job-role and
 tool rules in `config/hiring.yaml`, and tech signatures in `config/tech_signatures.yaml`.
@@ -228,6 +229,20 @@ domain text and missed `retool.com` vs `www.retool.com`; it now normalizes, the 
   answer was actually right; wrong-answer rate; ATS-not-found rate; tier agreement (exact
   and within one tier); confusion matrices for tier and employee band; LLM cost per account.
 
+## How to label
+
+```bash
+uv run signal-scorer label
+```
+
+This opens a one-page tool in your browser:
+1. Pick the file in the dropdown: the **test set** (84 accounts, all fields) or the **ATS slice** (30 accounts, ATS only).
+2. You see one domain at a time, with buttons for its homepage, `/careers`, a LinkedIn company search and a Google search for "<name> careers".
+3. Every field is a dropdown with exactly the rubric's values plus `unsure`. Use `unsure` when you looked and couldn't tell, rather than guessing. The rubric's definition for each field sits next to it.
+4. Each answer is saved to the CSV the moment you change it, so you can stop anytime. **Back**, **Next** and **Jump to first unlabeled** move between rows, and the bar shows progress (e.g. 23/84).
+
+The tool reads only the label CSV and `docs/labeling_rubric.md`. A test proves it never loads the database, `out/`, HubSpot or any pipeline code, so what you see can't anchor your labels. When you're done, run `uv run signal-scorer evaluate`.
+
 ## Results
 
 **Pending labels.** `evaluate` runs once the 84 test accounts and the 30-account ATS slice
@@ -279,5 +294,5 @@ src/signal_scorer/
   hubspot.py      schema, adopt, upsert, duplicate check
   evaluate.py     metrics, Wilson intervals, report
   heldout.py      keeps the test set and ATS slice out of sight and out of HubSpot
-tests/            172 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
+tests/            195 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
 ```

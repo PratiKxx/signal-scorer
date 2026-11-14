@@ -11,8 +11,9 @@ So "accurate" means an exact match, not a judgment call made after the fact.
    `accounts.csv` (it has an `ats` column) before your labels are done.
 2. **Use public sources only:** the company homepage, its careers page, and its LinkedIn
    company page. Spend at most ~3 minutes per account.
-3. **Blank means "I couldn't determine it."** Leave the cell empty rather than guessing.
-   The eval skips blank cells for that field and reports how many there were.
+3. **`unsure` means "I looked and couldn't determine it."** Choose it rather than guessing.
+   The eval skips `unsure` (and blank, i.e. not yet labeled) for that field and reports how
+   many there were. The labeling tool (`signal-scorer label`) offers it in every dropdown.
 4. **Don't change labels after seeing results**, except to fix a typo or a value that
    breaks a rule here. Record any such change in `notes`.
 5. **Spreadsheet warning:** Excel and Google Sheets turn `1-10` into a date (10-Jan) and
@@ -77,7 +78,7 @@ tool" is `sales_marketing`, not `data_ai`.
 | 1,001-5,000 and above | `1000+` |
 
 If LinkedIn isn't available, use a headcount the company states on its own site
-("500+ employees" → band containing 500). Otherwise leave it blank. `1000+` means 1,001 or more.
+("500+ employees" → band containing 500). Otherwise choose `unsure`. `1000+` means 1,001 or more.
 
 ## business_model
 

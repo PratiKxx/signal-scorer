@@ -27,6 +27,7 @@ LABEL_VALUES = {
 }
 LLM_FIELDS = ("industry", "employee_band", "business_model")
 CHECK_OUTCOMES = ("missing_evidence", "evidence_not_found")  # nulled by OUR evidence check
+UNSURE = "unsure"  # labeler looked and couldn't tell: skipped for that field, like a blank
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
@@ -48,8 +49,8 @@ def rate(k: int, n: int) -> dict:
 # --- inputs ---------------------------------------------------------------------------
 
 def load_labels(path: Path) -> dict[str, dict]:
-    """{domain: {column: value or None}}. Blank = 'couldn't determine' (skipped for that
-    field). Any value off the fixed lists is an error, which also catches Excel turning
+    """{domain: {column: value or None}}. Blank (not labeled) and 'unsure' (looked, couldn't
+    tell) are both skipped for that field; 'unsure' is counted in the report. Any value off the fixed lists is an error, which also catches Excel turning
     '1-10' into '10-Jan'. A dev-set domain in the labels is an error: that would leak."""
     with DEV_SET.open(newline="", encoding="utf-8-sig") as f:
         dev = {normalize_domain(r["domain"]) for r in csv.DictReader(f)}
@@ -65,7 +66,7 @@ def load_labels(path: Path) -> dict[str, dict]:
             values = {}
             for column, allowed in LABEL_VALUES.items():
                 v = (row.get(column) or "").strip()
-                if v and v not in allowed:
+                if v and v != UNSURE and v not in allowed:
                     problems.append(f"line {line_no} ({domain}): {column}={v!r} is not one of {allowed}")
                 values[column] = v or None
             labels[domain] = values
@@ -135,8 +136,9 @@ def evaluate(conn, labels: dict[str, dict]) -> dict:
                "accounts_in_label_file": len(labels), "not_run": not_run, "fields": {}}
     for f in LABEL_VALUES:
         pairs = [(lab[f], machine[d][f] if machine[d]["ran"] else {"value": None, "null_reason": "not_run"})
-                 for d, lab in labels.items() if lab[f]]
+                 for d, lab in labels.items() if lab[f] and lab[f] != UNSURE]
         metrics["fields"][f] = field_metrics(pairs)
+        metrics["fields"][f]["unsure"] = sum(1 for lab in labels.values() if lab[f] == UNSURE)
         if f in ("tier", "employee_band"):
             metrics["fields"][f]["confusion"] = confusion(pairs, LABEL_VALUES[f])
         if f == "tier":
@@ -186,6 +188,10 @@ def render(m: dict) -> str:
         lines.append(f"| {f} | {fm['labeled']} | {pct(fm['accuracy'])} | {pct(fm['accuracy_when_answered'])} | "
                      f"{pct(fm['null_rate'])} | {pct(fm['wrong_rate'])} |")
 
+    unsure = {f: fm["unsure"] for f, fm in m["fields"].items() if fm.get("unsure")}
+    if unsure:
+        lines += ["", "Labeled `unsure` (skipped, not counted in any rate): "
+                  + ", ".join(f"{f} {n}" for f, n in unsure.items())]
     lines += ["", "## Why fields were null", "",
               "`missing_evidence` and `evidence_not_found` are nulls made by our evidence check (the model gave a "
               "value with no quote, or a quote that isn't in the source). `abstained` means the model itself said "
@@ -232,7 +238,7 @@ def slice_metrics(conn, labels: dict[str, dict]) -> dict:
     """ATS detection on the random slice: only the hiring stage matters here."""
     pairs = []
     for d, lab in labels.items():
-        if not lab["ats"]:
+        if not lab["ats"] or lab["ats"] == UNSURE:
             continue
         hiring = db.get_result(conn, d, "hiring")
         if hiring is None:
@@ -245,6 +251,7 @@ def slice_metrics(conn, labels: dict[str, dict]) -> dict:
     m["not_found_rate"] = rate(sum(1 for _, x in pairs if x["null_reason"] == "not_found"), len(pairs))
     m["not_found_labeled_none"] = sum(1 for lab, x in pairs if x["null_reason"] == "not_found" and lab == "none")
     m["confusion"] = confusion(pairs, LABEL_VALUES["ats"])
+    m["unsure"] = sum(1 for lab in labels.values() if lab["ats"] == UNSURE)
     return m
 
 

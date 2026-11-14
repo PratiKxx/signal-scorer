@@ -305,6 +305,16 @@ def evaluate():
     typer.echo(f"Wrote {out}")
 
 
+@app.command()
+def label():
+    """Open the blind labeling tool in your browser (Streamlit). Reads only the label CSVs
+    and the rubric; never pipeline output."""
+    import subprocess
+    import sys
+    app_file = ROOT / "app" / "label_app.py"
+    raise typer.Exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_file)], cwd=ROOT))
+
+
 def _print_run(conn, run_id: str, include_test_set: bool) -> None:
     """Run summary. Held-out test accounts are counted but not shown unless asked."""
     run = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()

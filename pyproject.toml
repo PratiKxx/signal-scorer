@@ -13,6 +13,7 @@ dependencies = [
     "typer>=0.15",
     "protego>=0.7.0",
     "anthropic>=2.8.0",
+    "streamlit>=1.67.0",
 ]
 
 [project.scripts]

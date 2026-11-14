@@ -42,7 +42,7 @@ def test_label_values_are_blank_or_on_the_fixed_lists():
     }
     for row in rows(TEST):
         for column, values in allowed.items():
-            assert row[column].strip() in values | {""}, f"{row['domain']}: bad {column} {row[column]!r}"
+            assert row[column].strip() in values | {"", "unsure"}, f"{row['domain']}: bad {column} {row[column]!r}"
 
 
 def test_rubric_lists_exactly_the_code_enums():
