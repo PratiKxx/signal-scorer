@@ -284,6 +284,7 @@ config/           settings.yaml, icp.yaml, hiring.yaml, tech_signatures.yaml
 data/             sample_accounts.csv (dev), labels/ground_truth.csv (test), labels/ats_slice.csv (ATS slice)
 docs/             labeling_rubric.md, ats_slice.md
 scripts/          record_fixtures.py, hubspot_live_test.py, make_ats_slice.py
+app/              label_app.py (the blind labeling page)
 src/signal_scorer/
   ingest.py       domain normalization, dedupe
   http.py         cached, polite, retrying fetcher
@@ -293,6 +294,7 @@ src/signal_scorer/
   review.py       queue + corrections
   hubspot.py      schema, adopt, upsert, duplicate check
   evaluate.py     metrics, Wilson intervals, report
+  labeling.py     label-tool logic: reads only label CSVs + rubric
   heldout.py      keeps the test set and ATS slice out of sight and out of HubSpot
 tests/            195 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
 ```
