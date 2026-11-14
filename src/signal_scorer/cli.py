@@ -1,5 +1,6 @@
 """Command-line entry point. Commands only parse arguments and print; logic lives elsewhere."""
 import asyncio
+import json
 from pathlib import Path
 
 import typer
@@ -43,7 +44,7 @@ def retry_failed():
     "retry" replay the same failure without ever asking the server again.
     """
     settings, conn = _open()
-    todo = db.stages_to_retry(conn)
+    todo = pipeline.with_downstream(db.stages_to_retry(conn))
     if not todo:
         typer.echo("Nothing to retry: every stage's latest outcome is ok.")
         return
@@ -62,6 +63,48 @@ def status(run_id: str = typer.Argument(None, help="Defaults to the latest run")
         typer.echo("No runs yet.")
         return
     _print_run(conn, run_id)
+
+
+@app.command()
+def show(domain: str):
+    """Print one account's enriched record: each field, its value, source and evidence."""
+    _, conn = _open()
+    record = db.get_result(conn, ingest.normalize_domain(domain) or domain, "enrich")
+    if not record:
+        typer.echo(f"No enriched record for {domain}. Run `signal-scorer run` first.")
+        raise typer.Exit(1)
+    typer.echo(f"{record['domain']}  ({record['company_name'] or 'no name given'})")
+    for name, f in record["fields"].items():
+        typer.echo(f"\n  {name}: {f['value']!r}   [source: {f['source']}, confidence {f['confidence']:.2f}]")
+        if f["evidence"]:
+            typer.echo(f"      evidence: \"{f['evidence'][:160]}\"")
+        typer.echo(f"      tried: {' -> '.join(f['tried'])}")
+    typer.echo("\n  signals: " + json.dumps(record["signals"], indent=2).replace("\n", "\n  "))
+
+
+@app.command("llm-report")
+def llm_report():
+    """What the research step returned: per-field outcomes, nulls by reason, cost."""
+    _, conn = _open()
+    rows = [json.loads(r["data"]) for r in conn.execute("SELECT data FROM results WHERE stage = 'research'")]
+    if not rows:
+        typer.echo("No research results yet.")
+        return
+    outcomes = ("ok", "abstained", "missing_evidence", "evidence_not_found", "invalid_value")
+    typer.echo(f"Accounts researched: {len(rows)}   models: {sorted({r['model'] for r in rows})}")
+    typer.echo(f"\n  {'field':<16}" + "".join(f"{o:>20}" for o in outcomes))
+    for field in ("industry", "employee_band", "business_model", "description"):
+        counts = [sum(r["fields"][field]["outcome"] == o for r in rows) for o in outcomes]
+        typer.echo(f"  {field:<16}" + "".join(f"{c:>20}" for c in counts))
+    total = sum(r["cost_usd"] for r in rows)
+    tokens_in = sum(r["usage"]["input_tokens"] for r in rows)
+    tokens_out = sum(r["usage"]["output_tokens"] for r in rows)
+    typer.echo(f"\n  Nulled by our evidence check: "
+               f"{sum(r['fields'][f]['outcome'] == 'missing_evidence' for r in rows for f in r['fields'])} missing evidence, "
+               f"{sum(r['fields'][f]['outcome'] == 'evidence_not_found' for r in rows for f in r['fields'])} quote not in source")
+    typer.echo(f"  Homepage text truncated for {sum(r['homepage_text_truncated'] for r in rows)} account(s)")
+    typer.echo(f"  Cost: ${total:.4f} total, ${total / len(rows):.4f} per account "
+               f"(${100 * total / len(rows):.2f} per 100); tokens in {tokens_in:,}, out {tokens_out:,}")
 
 
 def _print_run(conn, run_id: str) -> None:

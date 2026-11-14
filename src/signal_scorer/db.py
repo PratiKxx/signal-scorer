@@ -169,6 +169,11 @@ def save_result(conn, domain: str, stage: str, data: dict) -> None:
     )
 
 
+def get_overrides(conn, domain: str) -> dict[str, dict]:
+    rows = conn.execute("SELECT field, value, note FROM overrides WHERE domain = ?", (domain,))
+    return {r["field"]: {"value": r["value"], "note": r["note"]} for r in rows}
+
+
 def get_result(conn, domain: str, stage: str) -> dict | None:
     row = conn.execute("SELECT data FROM results WHERE domain = ? AND stage = ?", (domain, stage)).fetchone()
     return json.loads(row["data"]) if row else None

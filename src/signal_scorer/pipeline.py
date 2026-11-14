@@ -3,21 +3,24 @@ import asyncio
 import secrets
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
+import anthropic
 import httpx
 
 from . import db
 from .budget import Budget
-from .config import Settings
+from .config import Settings, secret
+from .enrich import enrich_account
 from .errors import StageSkipped
 from .hiring import fetch_hiring
 from .homepage import fetch_homepage
-from .techstack import detect_techstack
 from .http import Fetcher
 from .models import Account
+from .research import research_company
+from .techstack import detect_techstack
 
 
 @dataclass
@@ -27,6 +30,9 @@ class Context:
     fetcher: Fetcher
     budget: Budget
     run_id: str
+    settings: Settings
+    llm: Any = None  # anthropic.AsyncAnthropic, or None when there's no API key
+    llm_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
 
 
 @dataclass
@@ -38,11 +44,13 @@ class Stage:
 
 # Order matters: a stage runs after the ones it depends on. Hiring doesn't depend on the
 # homepage (job-board APIs work without it) but uses it for the careers-page scan if present.
-# Later phases append: research, enrich, score.
+# Enrich depends on nothing: it uses whatever sources succeeded and says which ones didn't.
 STAGES = [
     Stage("homepage", fetch_homepage),
     Stage("hiring", fetch_hiring),
     Stage("techstack", detect_techstack, depends_on=("homepage",)),
+    Stage("research", research_company, depends_on=("homepage",)),
+    Stage("enrich", enrich_account),
 ]
 
 
@@ -69,6 +77,18 @@ async def run_stage(ctx: Context, account: Account, stage: Stage) -> None:
     db.log_stage(ctx.conn, ctx.run_id, account.domain, stage.name, status, error, duration_ms)
 
 
+def with_downstream(todo: dict[str, set[str]], stages: list[Stage] = STAGES) -> dict[str, set[str]]:
+    """Rerunning a stage also reruns every stage after it. Otherwise a retried research
+    stage would succeed while `enrich` kept its old result built without research."""
+    order = [s.name for s in stages]
+    out = {}
+    for domain, names in todo.items():
+        positions = [order.index(n) for n in names if n in order]
+        if positions:
+            out[domain] = set(order[min(positions):])
+    return out
+
+
 async def run_account(ctx: Context, account: Account, stages: list[Stage], only: set[str] | None) -> None:
     for stage in stages:
         if only is None or stage.name in only:
@@ -83,19 +103,26 @@ async def run_pipeline(
     only: dict[str, set[str]] | None = None,
     refresh: bool = False,
     transport: httpx.AsyncBaseTransport | None = None,
+    llm: Any = "from_env",
 ) -> str:
     """Process all accounts concurrently and return the run id.
 
     `only` maps domain -> stage names to run (used by retry-failed); None means all stages.
+    `llm` is an Anthropic client; by default one is made from ANTHROPIC_API_KEY in .env
+    (None if there's no key, and the research stage is then skipped). Tests pass a fake.
     The runs row is always closed, even on Ctrl+C, so `status` never shows a ghost run.
     """
+    if llm == "from_env":
+        key = secret("ANTHROPIC_API_KEY")
+        llm = anthropic.AsyncAnthropic(api_key=key) if key else None
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
     db.start_run(conn, run_id)
     budget = Budget(settings.max_spend_usd)
     run_status, stop_reason = "interrupted", "run did not finish (crash or Ctrl+C)"
     try:
         async with Fetcher(conn, settings.http, refresh=refresh, transport=transport) as fetcher:
-            ctx = Context(conn, fetcher, budget, run_id)
+            ctx = Context(conn, fetcher, budget, run_id, settings, llm,
+                          asyncio.Semaphore(settings.llm.max_concurrency))
             await asyncio.gather(*(
                 run_account(ctx, a, stages, None if only is None else only.get(a.domain, set()))
                 for a in accounts
