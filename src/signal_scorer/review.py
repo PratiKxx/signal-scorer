@@ -34,6 +34,15 @@ def build_queue(conn, threshold: float) -> list[dict]:
                          "tier": scored.get("tier"), "score": scored.get("score"), "field": name,
                          "value": f["value"] or "", "confidence": f["confidence"],
                          "source": f["source"] or "", "why": why, "evidence": f["evidence"] or ""})
+    for item in db.get_review_items(conn):
+        if item["kind"] == "ambiguous_crm_match":
+            scored = db.get_result(conn, item["domain"], "score") or {}
+            ids = item["detail"]["hubspot_ids"]
+            rows.append({"domain": item["domain"], "company_name": "", "tier": scored.get("tier"),
+                         "score": scored.get("score"), "field": "crm_match", "value": ", ".join(ids),
+                         "confidence": 0.0, "source": "hubspot", "why": "ambiguous_crm_match",
+                         "evidence": f"{len(ids)} HubSpot companies have this domain and no ss_domain_key. "
+                                     "Merge or delete the extras in HubSpot, then rerun sync."})
     return sorted(rows, key=lambda r: (TIER_ORDER.get(r["tier"], 4), -(r["score"] or 0), r["domain"], r["field"]))
 
 

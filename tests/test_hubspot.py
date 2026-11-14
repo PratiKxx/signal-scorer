@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from signal_scorer import db, hubspot
+from signal_scorer import db, hubspot, review
 from signal_scorer.hubspot import HubSpot, SyncError, build_inputs, find_duplicates, sync
 
 
@@ -17,6 +17,14 @@ class FakeHubSpot:
         self.groups, self.props, self.companies, self.calls = {}, {}, {}, []
         self.next_id = 1000
         self.fail_next = []  # status codes to return before behaving normally
+        self.reject_update_ids = set()
+
+    def add_company(self, **properties) -> str:
+        """A record someone made by hand in HubSpot: has a domain, no ss_domain_key."""
+        cid = str(self.next_id)
+        self.next_id += 1
+        self.companies[cid] = properties
+        return cid
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
@@ -55,6 +63,15 @@ class FakeHubSpot:
                 results.append({"id": cid, "new": is_new, "properties": dict(self.companies[cid])})
             return httpx.Response(207 if errors else 200, json={"status": "COMPLETE", "results": results,
                                                                 "errors": errors, "numErrors": len(errors)})
+        if path == "/crm/v3/objects/companies/batch/update":
+            results, errors = [], []
+            for item in body["inputs"]:
+                if item["id"] in self.companies and item["id"] not in self.reject_update_ids:
+                    self.companies[item["id"]].update(item["properties"])
+                    results.append({"id": item["id"], "properties": dict(self.companies[item["id"]])})
+                else:
+                    errors.append({"message": f"cannot update {item['id']}", "context": {"ids": [item["id"]]}})
+            return httpx.Response(207 if errors else 200, json={"results": results, "errors": errors})
         if path == "/crm/v3/objects/companies":
             ids = sorted(self.companies)
             start = int(request.url.params.get("after", 0))
@@ -74,7 +91,9 @@ def seed(conn, accounts=(("gong.io", "Gong", "DQ", 0), ("cribl.io", "Cribl", "B"
                          ("lattice.com", "Lattice", "C", 35))):
     for domain, name, tier, score in accounts:
         db.upsert_accounts(conn, [SimpleNamespace(domain=domain, company_name=name)])
-        db.save_result(conn, domain, "enrich", {"domain": domain})
+        sure = {"value": "x", "confidence": 1.0, "evidence": "q", "source": "human", "tried": []}
+        db.save_result(conn, domain, "enrich", {"domain": domain, "company_name": name,
+                                                "fields": {f: sure for f in review.REVIEW_FIELDS}})
         db.save_result(conn, domain, "score", {"score": score, "tier": tier, "reasons": [f"+{score}: test"],
                                                 "provisional": domain == "lattice.com"})
 
@@ -183,3 +202,90 @@ def test_min_tier_filters_and_payload_fields(conn):
     assert cribl["last_enriched_at"].endswith(".000Z")
     lattice = build_inputs(conn)[2]["properties"]
     assert lattice["score_reasons"].endswith("(provisional: some inputs unknown)")
+
+
+# --- adopt: records that already exist in HubSpot without our key ---------------------
+
+def test_plan_adoption_decisions():
+    companies = [
+        {"id": "1", "properties": {"domain": "https://www.Linear.app/", "ss_domain_key": None}},  # hand-typed
+        {"id": "2", "properties": {"domain": "retool.com"}},
+        {"id": "3", "properties": {"domain": "www.retool.com"}},
+        {"id": "4", "properties": {"domain": "gong.io", "ss_domain_key": "gong.io"}},
+        {"id": "5", "properties": {"domain": None}},
+    ]
+    plan = hubspot.plan_adoption(companies, ["linear.app", "retool.com", "gong.io", "new.com"])
+    assert plan == {"linear.app": {"action": "adopt", "ids": ["1"]},
+                    "retool.com": {"action": "ambiguous", "ids": ["2", "3"]},
+                    "gong.io": {"action": "keyed", "ids": ["4"]},
+                    "new.com": {"action": "create", "ids": []}}
+
+
+def test_one_match_is_adopted_not_duplicated(conn, hs, tmp_path):
+    fake, client = hs
+    seed(conn)
+    hand_made = fake.add_company(domain="www.cribl.io", name="Cribl (typed by a rep)")
+    report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    assert report["adopted"] == 1 and report["hubspot_ids"]["cribl.io"] == hand_made
+    assert (report["created"], report["updated"]) == (3, 1)
+    assert len(fake.companies) == 4  # 1 adopted + 3 created, no second Cribl
+    assert fake.companies[hand_made]["ss_domain_key"] == "cribl.io"
+    assert fake.companies[hand_made]["tier"] == "B"
+
+
+def test_two_matches_write_nothing_and_go_to_review(conn, hs, tmp_path):
+    fake, client = hs
+    seed(conn)
+    a, b = fake.add_company(domain="cribl.io"), fake.add_company(domain="https://cribl.io/")
+    report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    assert report["ambiguous"] == ["cribl.io"] and "cribl.io" not in report["hubspot_ids"]
+    assert all("ss_domain_key" not in fake.companies[i] for i in (a, b))  # neither touched
+    assert len(fake.companies) == 2 + 3                                     # others still synced
+    rows = [r for r in review.build_queue(conn, 0.7) if r["field"] == "crm_match"]
+    assert rows[0]["domain"] == "cribl.io" and rows[0]["why"] == "ambiguous_crm_match"
+    assert rows[0]["value"] == f"{a}, {b}"
+
+
+def test_after_the_duplicate_is_merged_the_rerun_adopts_and_clears_review(conn, hs, tmp_path):
+    fake, client = hs
+    seed(conn)
+    a, b = fake.add_company(domain="cribl.io"), fake.add_company(domain="cribl.io")
+    sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    del fake.companies[b]  # a person merged the two in HubSpot
+    report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    assert report["adoption"]["cribl.io"] == {"action": "adopt", "ids": [a]}
+    assert db.get_review_items(conn) == []
+
+
+def test_no_match_creates(conn, hs, tmp_path):
+    fake, client = hs
+    seed(conn)
+    fake.add_company(domain="unrelated.com")
+    report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    assert report["adopted"] == 0 and report["created"] == 4
+
+
+def test_dry_run_shows_adopt_decisions_without_writing(conn, hs, tmp_path):
+    fake, client = hs
+    seed(conn)
+    one = fake.add_company(domain="cribl.io")
+    fake.add_company(domain="lattice.com"), fake.add_company(domain="lattice.com")
+    report = sync(conn, client, dry_run=True, min_tier="DQ", out_dir=tmp_path)
+    assert report["adoption"]["cribl.io"] == {"action": "adopt", "ids": [one]}
+    assert report["adoption"]["lattice.com"]["action"] == "ambiguous"
+    assert {m for m, _ in fake.calls} == {"GET"}
+    assert db.get_review_items(conn) == []  # a dry run doesn't touch the review queue either
+    payload = json.loads((tmp_path / "hubspot_payload.json").read_text())
+    assert "lattice.com" not in [i["id"] for i in payload["batches"][0]]
+
+
+def test_failed_adopt_is_not_upserted(conn, hs, tmp_path):
+    """If stamping the key fails, upserting would create the duplicate adopt exists to prevent."""
+    fake, client = hs
+    seed(conn)
+    hand_made = fake.add_company(domain="cribl.io")
+    fake.reject_update_ids = {hand_made}
+    report = sync(conn, client, dry_run=False, min_tier="DQ", out_dir=tmp_path)
+    assert "cribl.io" not in report["hubspot_ids"]
+    assert sum(1 for c in fake.companies.values() if "cribl" in (c.get("domain") or "")) == 1
+    assert report["failed"][0]["message"].startswith("adopt failed")

@@ -173,8 +173,22 @@ def sync(dry_run: bool = typer.Option(False, "--dry-run", help="Show what would 
     typer.echo(f"{'DRY RUN: nothing written. ' if dry_run else ''}{report['accounts']} account(s) at tier {min_tier} or better")
     for name, action in report["schema"].items():
         typer.echo(f"  property {name:<18} {action}")
+    if report["adoption"]:
+        counts = {}
+        for p in report["adoption"].values():
+            counts[p["action"]] = counts.get(p["action"], 0) + 1
+        typer.echo(f"  existing-record check: {counts}")
+        verb = "would " if dry_run else ""
+        for d, p in sorted(report["adoption"].items()):
+            if p["action"] == "adopt":
+                typer.echo(f"    {verb}adopt   {d:<20} HubSpot record {p['ids'][0]} (has this domain, no ss_domain_key)")
+            elif p["action"] == "ambiguous":
+                typer.echo(f"    {verb}skip    {d:<20} {len(p['ids'])} records share this domain: {p['ids']} -> review queue")
+    elif client is None:
+        typer.echo("  existing-record check: skipped (no token, so the CRM wasn't read)")
     if not dry_run:
-        typer.echo(f"  companies created: {report['created']}, updated: {report['updated']}, "
+        typer.echo(f"  companies created: {report['created']}, updated: {report['updated']} "
+                   f"(of which adopted: {report['adopted']}), skipped as ambiguous: {len(report['ambiguous'])}, "
                    f"failed: {len(report['failed'])}")
         for f in report["failed"]:
             typer.echo(f"    failed: {f}")

@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS results (
     updated_at TEXT,
     PRIMARY KEY (domain, stage)
 );
+CREATE TABLE IF NOT EXISTS review_items (
+    domain TEXT,
+    kind TEXT,
+    detail TEXT,
+    created_at TEXT,
+    PRIMARY KEY (domain, kind)
+);
 CREATE TABLE IF NOT EXISTS overrides (
     domain TEXT,
     field TEXT,
@@ -167,6 +174,21 @@ def save_result(conn, domain: str, stage: str, data: dict) -> None:
         "INSERT OR REPLACE INTO results (domain, stage, data, updated_at) VALUES (?, ?, ?, ?)",
         (domain, stage, json.dumps(data), now_iso()),
     )
+
+
+def set_review_item(conn, domain: str, kind: str, detail: dict) -> None:
+    """Problems for a person that aren't a field value, e.g. an ambiguous CRM match."""
+    conn.execute("INSERT OR REPLACE INTO review_items (domain, kind, detail, created_at) VALUES (?, ?, ?, ?)",
+                 (domain, kind, json.dumps(detail), now_iso()))
+
+
+def clear_review_item(conn, domain: str, kind: str) -> None:
+    conn.execute("DELETE FROM review_items WHERE domain = ? AND kind = ?", (domain, kind))
+
+
+def get_review_items(conn) -> list[dict]:
+    rows = conn.execute("SELECT domain, kind, detail FROM review_items ORDER BY domain")
+    return [{"domain": r["domain"], "kind": r["kind"], "detail": json.loads(r["detail"])} for r in rows]
 
 
 def get_overrides(conn, domain: str) -> dict[str, dict]:

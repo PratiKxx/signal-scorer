@@ -15,6 +15,7 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait
 
 from . import db
 from .errors import RetryableStatus
+from .ingest import normalize_domain
 
 API = "https://api.hubapi.com"
 GROUP = {"name": "signal_scorer", "label": "Signal Scorer", "displayOrder": -1}
@@ -101,6 +102,18 @@ class HubSpot:
         body = r.json()
         return {"results": body.get("results", []), "errors": body.get("errors", [])}
 
+    def batch_update(self, inputs: list[dict]) -> dict:
+        """Set properties on existing records by HubSpot ID (used to adopt them)."""
+        results, errors = [], []
+        for i in range(0, len(inputs), 100):
+            r = self.request("POST", "/crm/v3/objects/companies/batch/update", json={"inputs": inputs[i:i + 100]})
+            if r.status_code not in (200, 207):
+                raise SyncError(f"batch update: HTTP {r.status_code} {r.text[:500]}")
+            body = r.json()
+            results += body.get("results", [])
+            errors += body.get("errors", [])
+        return {"results": results, "errors": errors}
+
     def all_companies(self, properties: list[str]) -> list[dict]:
         """Every company via the list endpoint (not search), which reads the database
         directly, so it's the right way to count duplicates right after a write."""
@@ -164,15 +177,46 @@ def build_inputs(conn, min_tier: str = "DQ") -> list[dict]:
     return inputs
 
 
+def plan_adoption(companies: list[dict], domains: list[str]) -> dict[str, dict]:
+    """Decide, per domain we're about to sync, what to do about records already in HubSpot.
+
+      keyed      a record already carries our ss_domain_key -> upsert updates it
+      adopt      exactly 1 record without our key has this domain -> stamp our key on it first
+      ambiguous  2+ such records -> write nothing; a person must pick or merge them
+      create     no record has this domain -> upsert creates one
+
+    HubSpot's own domain field is normalized the same way as our input ("https://www.
+    Retool.com/" -> "retool.com"), so a hand-typed record still matches.
+    """
+    keyed, unkeyed = {}, {}
+    for c in companies:
+        p = c.get("properties", {})
+        if p.get("ss_domain_key"):
+            keyed.setdefault(p["ss_domain_key"], []).append(c["id"])
+        else:
+            d = normalize_domain(p.get("domain"))
+            if d:
+                unkeyed.setdefault(d, []).append(c["id"])
+    plan = {}
+    for d in domains:
+        if d in keyed:
+            plan[d] = {"action": "keyed", "ids": keyed[d]}
+        else:
+            ids = unkeyed.get(d, [])
+            plan[d] = {"action": {0: "create", 1: "adopt"}.get(len(ids), "ambiguous"), "ids": ids}
+    return plan
+
+
 def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Path,
          batch_size: int = 100) -> dict:
-    """Ensure the schema, then upsert in batches. A dry run makes no writes: with a token
-    it still reads which properties exist; without one it assumes none do. Either way the
-    exact payload goes to out/hubspot_payload.json for inspection."""
+    """Ensure the schema, adopt matching records, then upsert in batches.
+
+    A dry run makes no writes: with a token it still reads the schema and the existing
+    companies, so it can show every adopt decision; without one it assumes an empty CRM.
+    Either way the exact payload goes to out/hubspot_payload.json for inspection."""
     inputs = build_inputs(conn, min_tier)
-    batches = [inputs[i:i + batch_size] for i in range(0, len(inputs), batch_size)]
-    report = {"dry_run": dry_run, "accounts": len(inputs), "schema": {}, "created": 0, "updated": 0,
-              "failed": [], "hubspot_ids": {}}
+    report = {"dry_run": dry_run, "accounts": len(inputs), "schema": {}, "adoption": {}, "created": 0,
+              "updated": 0, "adopted": 0, "ambiguous": [], "failed": [], "hubspot_ids": {}}
 
     if dry_run:
         for spec in [GROUP, *PROPERTIES]:
@@ -187,6 +231,34 @@ def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Pa
         report["schema"][GROUP["name"]] = client.ensure_group()
         for spec in PROPERTIES:
             report["schema"][spec["name"]] = client.ensure_property(spec)
+
+    # --- adopt: runs after the schema exists, because adopting writes ss_domain_key ----
+    if client is not None:
+        plan = plan_adoption(client.all_companies(["domain", "ss_domain_key"]), [i["id"] for i in inputs])
+        report["adoption"] = plan
+        held_back = {d for d, p in plan.items() if p["action"] == "ambiguous"}  # never upserted
+        report["ambiguous"] = sorted(held_back)
+        to_adopt = [{"id": p["ids"][0], "properties": {"ss_domain_key": d}}
+                    for d, p in plan.items() if p["action"] == "adopt"]
+        if not dry_run:
+            for d, p in plan.items():
+                if p["action"] == "ambiguous":
+                    db.set_review_item(conn, d, "ambiguous_crm_match", {"hubspot_ids": p["ids"]})
+                else:
+                    db.clear_review_item(conn, d, "ambiguous_crm_match")
+            if to_adopt:
+                result = client.batch_update(to_adopt)
+                report["adopted"] = len(result["results"])
+                # A failed adopt must not fall through to upsert: that would create the
+                # very duplicate this step exists to prevent.
+                failed_ids = {i["id"] for i in to_adopt} - {r["id"] for r in result["results"]}
+                held_back |= {i["properties"]["ss_domain_key"] for i in to_adopt if i["id"] in failed_ids}
+                report["failed"] += [{"message": f"adopt failed: {e.get('message')}", "context": e.get("context")}
+                                     for e in result["errors"]]
+        inputs = [i for i in inputs if i["id"] not in held_back]
+
+    batches = [inputs[i:i + batch_size] for i in range(0, len(inputs), batch_size)]
+    if not dry_run:
         for batch in batches:
             result = client.upsert(batch)
             for rec in result["results"]:
