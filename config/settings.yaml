@@ -1,0 +1,21 @@
+# All runtime knobs live here. Secrets do NOT: they go in .env.
+
+http:
+  # Sent on every request so site owners can see who we are and why.
+  user_agent: "signal-scorer/0.1 (open-source B2B account research tool; polite crawler, respects robots.txt)"
+  # The token matched against "User-agent:" lines in robots.txt.
+  robots_token: "signal-scorer"
+  timeout_seconds: 15
+  max_concurrency: 8              # requests in flight across all hosts
+  per_host_interval_seconds: 1.0  # minimum gap between two requests to the same host
+  max_retries: 3                  # attempts on network errors, 429 and 5xx
+  retry_backoff_seconds: 1.0      # exponential: 1s, 2s, 4s ...
+  cache_ttl_hours: 168            # reruns within a week reuse cached responses
+  max_body_chars: 2000000
+
+# Hard ceiling on LLM spend for a single run, in US dollars. When the next call would
+# go over it, the run stops cleanly; the remaining stages are logged as skipped so
+# `retry-failed` can resume them later.
+max_spend_usd: 2.00
+
+db_path: data/signal_scorer.db
