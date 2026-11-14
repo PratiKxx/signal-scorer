@@ -6,8 +6,8 @@ from pathlib import Path
 
 import typer
 
-from . import db, ingest, pipeline, review
-from .config import ROOT, load_settings
+from . import db, hubspot, ingest, pipeline, review
+from .config import ROOT, load_settings, secret
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Signal-based account scoring and enrichment.")
@@ -146,6 +146,49 @@ def review_correct(domain: str, field: str, value: str,
     review.save_override(conn, domain, field, value, note or "corrected by reviewer")
     typer.echo(f"Corrected {domain} {field}: {before!r} -> {value!r}")
     _apply_review(conn, settings, domain)
+
+
+def _hubspot_client(required: bool):
+    token = secret("HUBSPOT_TOKEN")
+    if not token and required:
+        typer.echo("No HUBSPOT_TOKEN in .env. Use --dry-run to preview without one.")
+        raise typer.Exit(1)
+    return hubspot.HubSpot(token) if token else None
+
+
+@app.command()
+def sync(dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written; write nothing"),
+         min_tier: str = typer.Option("DQ", help="Sync accounts at this tier or better (A, B, C, DQ=all)")):
+    """Upsert scored accounts into HubSpot Companies, matched on ss_domain_key."""
+    _, conn = _open()
+    if min_tier not in hubspot.TIER_RANK:
+        typer.echo(f"--min-tier must be one of {', '.join(hubspot.TIER_RANK)}")
+        raise typer.Exit(1)
+    client = _hubspot_client(required=not dry_run)
+    try:
+        report = hubspot.sync(conn, client, dry_run, min_tier, ROOT / "out")
+    except hubspot.SyncError as e:
+        typer.echo(f"Sync stopped: {e}")
+        raise typer.Exit(1)
+    typer.echo(f"{'DRY RUN: nothing written. ' if dry_run else ''}{report['accounts']} account(s) at tier {min_tier} or better")
+    for name, action in report["schema"].items():
+        typer.echo(f"  property {name:<18} {action}")
+    if not dry_run:
+        typer.echo(f"  companies created: {report['created']}, updated: {report['updated']}, "
+                   f"failed: {len(report['failed'])}")
+        for f in report["failed"]:
+            typer.echo(f"    failed: {f}")
+    typer.echo(f"  payload: {ROOT / 'out' / 'hubspot_payload.json'}")
+
+
+@app.command("hubspot-check")
+def hubspot_check():
+    """Count HubSpot companies that share an ss_domain_key or domain (should be none)."""
+    client = _hubspot_client(required=True)
+    dupes = hubspot.find_duplicates(client)
+    typer.echo(f"Companies with a domain: {dupes['companies_with_domain']}")
+    typer.echo(f"Duplicates by ss_domain_key: {dupes['by_ss_domain_key'] or 'none'}")
+    typer.echo(f"Duplicates by domain: {dupes['by_domain'] or 'none'}")
 
 
 @app.command()
