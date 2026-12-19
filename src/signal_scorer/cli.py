@@ -11,6 +11,7 @@ from pathlib import Path
 import typer
 
 from . import db, evaluate as evaluation, hubspot, ingest, pipeline, review
+from .trace import trace as trace_lines
 from .config import ROOT, load_settings, secret
 from .heldout import ATS_SLICE, visible
 
@@ -196,13 +197,13 @@ def sync(dry_run: bool = typer.Option(False, "--dry-run", help="Show what would 
          min_tier: str = typer.Option("DQ", help="Sync accounts at this tier or better (A, B, C, DQ=all)")):
     """Upsert scored accounts into HubSpot Companies, matched on ss_domain_key.
     Held-out test accounts are never synced."""
-    _, conn = _open()
+    settings, conn = _open()
     if min_tier not in hubspot.TIER_RANK:
         typer.echo(f"--min-tier must be one of {', '.join(hubspot.TIER_RANK)}")
         raise typer.Exit(1)
     client = _hubspot_client(required=not dry_run)
     try:
-        report = hubspot.sync(conn, client, dry_run, min_tier, ROOT / "out")
+        report = hubspot.sync(conn, client, dry_run, min_tier, ROOT / "out", threshold=settings.review_threshold)
     except hubspot.SyncError as e:
         typer.echo(f"Sync stopped: {e}")
         raise typer.Exit(1)
@@ -224,15 +225,35 @@ def sync(dry_run: bool = typer.Option(False, "--dry-run", help="Show what would 
         if report["kept_builtin"]:
             typer.echo(f"  built-in fields left as the CRM has them (already filled): "
                        f"{len(report['kept_builtin'])} record(s)")
+        for d, conflicts in sorted(report["conflicts"].items()):
+            for c in conflicts:
+                typer.echo(f"    CONFLICT {d:<20} {c['field']}: ours {_one_line(c['ours'])} | "
+                           f"CRM {_one_line(c['crm'])} | {c['note']}")
     elif client is None:
         typer.echo("  existing-record check: skipped (no token, so the CRM wasn't read)")
     if not dry_run:
         typer.echo(f"  companies created: {report['created']}, updated: {report['updated']} "
                    f"(of which adopted: {report['adopted']}), skipped as ambiguous: {len(report['ambiguous'])}, "
+                   f"held (downgrade on missing data): {len(report['held'])}, "
                    f"failed: {len(report['failed'])}")
         for f in report["failed"]:
             typer.echo(f"    failed: {f}")
     typer.echo(f"  payload: {ROOT / 'out' / 'hubspot_payload.json'}")
+
+
+def _one_line(value) -> str:
+    return " ".join(str(value or "(no value)").split())[:40]
+
+
+@app.command()
+def trace(domain: str, include_test_set: bool = INCLUDE_TEST):
+    """Follow one account from raw domain to HubSpot record: sources, unsure fields,
+    score, and exactly what was written or left alone."""
+    settings, conn = _open()
+    domain = ingest.normalize_domain(domain) or domain
+    _guard(domain, include_test_set)
+    for line in trace_lines(conn, domain, settings.review_threshold):
+        typer.echo(line)
 
 
 @app.command("hubspot-check")

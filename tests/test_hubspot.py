@@ -18,13 +18,25 @@ class FakeHubSpot:
         self.next_id = 1000
         self.fail_next = []  # status codes to return before behaving normally
         self.reject_update_ids = set()
+        self.history = {}  # company id -> {property: [{"sourceType": ...}]}, newest first
 
     def add_company(self, **properties) -> str:
         """A record someone made by hand in HubSpot: has a domain, no ss_domain_key."""
         cid = str(self.next_id)
         self.next_id += 1
-        self.companies[cid] = properties
+        self.companies[cid] = {}
+        self.edit_in_ui(cid, **properties)
         return cid
+
+    def write(self, cid, properties, source) -> None:
+        for name, value in properties.items():
+            if self.companies[cid].get(name) != value:
+                self.history.setdefault(cid, {}).setdefault(name, []).insert(0, {"value": value, "sourceType": source})
+        self.companies[cid].update(properties)
+
+    def edit_in_ui(self, cid, **properties) -> None:
+        """A rep typing in HubSpot."""
+        self.write(cid, properties, "CRM_UI")
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
@@ -59,7 +71,7 @@ class FakeHubSpot:
                     cid = str(self.next_id)
                     self.next_id += 1
                     self.companies[cid] = {}
-                self.companies[cid].update(item["properties"])
+                self.write(cid, item["properties"], "INTEGRATION")
                 results.append({"id": cid, "new": is_new, "properties": dict(self.companies[cid])})
             return httpx.Response(207 if errors else 200, json={"status": "COMPLETE", "results": results,
                                                                 "errors": errors, "numErrors": len(errors)})
@@ -67,7 +79,7 @@ class FakeHubSpot:
             results, errors = [], []
             for item in body["inputs"]:
                 if item["id"] in self.companies and item["id"] not in self.reject_update_ids:
-                    self.companies[item["id"]].update(item["properties"])
+                    self.write(item["id"], item["properties"], "INTEGRATION")
                     results.append({"id": item["id"], "properties": dict(self.companies[item["id"]])})
                 else:
                     errors.append({"message": f"cannot update {item['id']}", "context": {"ids": [item["id"]]}})
@@ -77,7 +89,9 @@ class FakeHubSpot:
             start = int(request.url.params.get("after", 0))
             page = ids[start:start + 2]  # tiny pages so paging is exercised
             nxt = {"paging": {"next": {"after": str(start + 2)}}} if start + 2 < len(ids) else {}
-            return httpx.Response(200, json={"results": [{"id": i, "properties": self.companies[i]} for i in page], **nxt})
+            return httpx.Response(200, json={"results": [
+                {"id": i, "properties": self.companies[i], "propertiesWithHistory": self.history.get(i, {})}
+                for i in page], **nxt})
         return httpx.Response(404)
 
 

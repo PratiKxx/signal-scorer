@@ -188,10 +188,23 @@ would create exactly the duplicate this step prevents. `sync --dry-run` prints e
 without writing.
 
 **Fields a person typed are theirs.** On any record that already exists (adopted, or created
-by an earlier sync), the sync always writes its own properties (`ss_domain_key`,
-`signal_score`, `tier`, `score_reasons`, `last_enriched_at`) but fills HubSpot's built-in
-fields (`domain`, `name`) only if they're empty. It never overwrites them. New records get
-every field.
+by an earlier sync), HubSpot's built-in fields (`domain`, `name`) are filled only if they're
+empty, never overwritten. New records get every field.
+
+**No silent bad writes.** Before each write the sync compares with what HubSpot has now:
+
+| situation | what happens |
+|---|---|
+| a person changed `tier`, `signal_score` or `score_reasons` | their value is kept; `crm_conflict` review item shows both. Clear the field in HubSpot to accept ours |
+| the tier would drop and a source returned no data | the whole write is held and sent to review (except DQ, which needs a positive fact) |
+| HubSpot's employee count disagrees with our band, or fills a gap | sent to review; we never write headcount |
+| a source failed, or a scored field is missing or below 0.7 confidence | written, with "Check before relying on this" listing each problem in `score_reasons` |
+
+"A person changed it" comes from HubSpot's own property history: API writes are recorded as
+`INTEGRATION`, edits in the UI as `CRM_UI`. A value with no history is treated as a
+person's. Every real change is logged locally with before and after values, and
+`signal-scorer trace <domain>` shows one account from input to HubSpot record.
+A 3-minute walkthrough is in [docs/demo_script.md](docs/demo_script.md).
 
 Live test, 2026-11-13: three companies were created by hand in HubSpot, then `sync` was run.
 
@@ -273,6 +286,7 @@ answers and cost $0. A per-run spend cap (`max_spend_usd`, default $2, overridab
 - **The evidence check proves a quote exists, not that it supports the value.** A real quote can still be misread; the eval's wrong-answer rate measures that.
 - **Subdomains are kept** (`app.foo.com` stays distinct from `foo.com`) because there's no public-suffix list; `foo.co.uk` would otherwise break.
 - **Adopt reads every company** via the list endpoint. Fine for small and mid-size portals; very large CRMs would need a domain-filtered query, with search lag in mind. HubSpot's additional-domains field isn't checked.
+- **Conflict checks have gaps.** Another integration's edits look like ours (`INTEGRATION`) and get overwritten, and an edit made in the seconds between our read and our write is missed. HubSpot's industry list differs from ours, so industry isn't compared.
 - **Acquired companies.** Postings of companies now owned by a larger one (e.g. Salesforce) name the parent in role-specific wording that the template filter can't remove.
 - **The test-set accounts were sourced from companies known to use Greenhouse or Lever**, which flatters ATS detection. The random ATS slice exists to measure that, but its frame (YC B2B startups) has its own lean toward modern ATSs, and n = 30 is small.
 - **Small n.** 84 labels gives wide intervals; treat the results as an estimate, not a benchmark.
@@ -282,7 +296,7 @@ answers and cost $0. A per-run spend cap (`max_spend_usd`, default $2, overridab
 ```
 config/           settings.yaml, icp.yaml, hiring.yaml, tech_signatures.yaml
 data/             sample_accounts.csv (dev), labels/ground_truth.csv (test), labels/ats_slice.csv (ATS slice)
-docs/             labeling_rubric.md, ats_slice.md
+docs/             labeling_rubric.md, ats_slice.md, demo_script.md
 scripts/          record_fixtures.py, hubspot_live_test.py, make_ats_slice.py
 app/              label_app.py (the blind labeling page)
 src/signal_scorer/
@@ -293,8 +307,10 @@ src/signal_scorer/
   homepage.py hiring.py techstack.py research.py enrich.py scoring.py
   review.py       queue + corrections
   hubspot.py      schema, adopt, upsert, duplicate check
+  conflicts.py    checks before a CRM write: rep edits, missing sources, headcount
+  trace.py        one account from domain to HubSpot record
   evaluate.py     metrics, Wilson intervals, report
   labeling.py     label-tool logic: reads only label CSVs + rubric
   heldout.py      keeps the test set and ATS slice out of sight and out of HubSpot
-tests/            195 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
+tests/            218 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
 ```

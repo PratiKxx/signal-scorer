@@ -14,6 +14,8 @@ import httpx
 from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from . import db
+from .conflicts import (SCORE_FIELDS, TIER_RANK, caveats, downgrade_to_hold, headcount_conflict,
+                        protect_edited_scores, same)
 from .errors import RetryableStatus
 from .heldout import test_set_domains
 from .ingest import normalize_domain
@@ -35,8 +37,8 @@ PROPERTIES = [
     {"name": "last_enriched_at", "label": "Last enriched at", "type": "datetime", "fieldType": "date",
      "description": "When signal-scorer last enriched this account."},
 ]
-TIER_RANK = {"A": 0, "B": 1, "C": 2, "DQ": 3}
 BUILTIN_FIELDS = ("domain", "name")  # HubSpot's own fields that we ever send
+READ_FIELDS = ["ss_domain_key", *BUILTIN_FIELDS, *SCORE_FIELDS, "last_enriched_at", "numberofemployees"]
 
 
 class SyncError(Exception):
@@ -116,12 +118,17 @@ class HubSpot:
             errors += body.get("errors", [])
         return {"results": results, "errors": errors}
 
-    def all_companies(self, properties: list[str]) -> list[dict]:
+    def all_companies(self, properties: list[str], history: tuple[str, ...] = ()) -> list[dict]:
         """Every company via the list endpoint (not search), which reads the database
-        directly, so it's the right way to count duplicates right after a write."""
+        directly, so it's the right way to count duplicates right after a write. `history` also
+        returns who last wrote those properties (HubSpot then allows 50 per page, not 100)."""
         out, after = [], None
         while True:
-            params = {"limit": 100, "properties": ",".join(properties), **({"after": after} if after else {})}
+            params = {"limit": 50 if history else 100, "properties": ",".join(properties)}
+            if history:
+                params["propertiesWithHistory"] = ",".join(history)
+            if after:
+                params["after"] = after
             r = self.request("GET", "/crm/v3/objects/companies", params=params)
             if r.status_code != 200:
                 raise SyncError(f"listing companies: HTTP {r.status_code} {r.text[:300]}")
@@ -153,7 +160,7 @@ def hubspot_datetime(iso: str) -> str:
     return datetime.fromisoformat(iso).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def build_inputs(conn, min_tier: str = "DQ") -> list[dict]:
+def build_inputs(conn, min_tier: str = "DQ", threshold: float = 0.7) -> list[dict]:
     """One upsert input per scored account at or above min_tier. We send only fields we
     own, plus domain, and name only if the input CSV gave one, so a name a rep typed into
     HubSpot is never replaced by a bare domain."""
@@ -167,12 +174,14 @@ def build_inputs(conn, min_tier: str = "DQ") -> list[dict]:
         scored = db.get_result(conn, row["domain"], "score")
         if not scored or TIER_RANK[scored["tier"]] > TIER_RANK[min_tier]:
             continue
+        notes = caveats(conn, row["domain"], threshold)
         props = {
             "ss_domain_key": row["domain"],
             "domain": row["domain"],
             "signal_score": str(scored["score"]),
             "tier": scored["tier"],
-            "score_reasons": "\n".join(scored["reasons"]) + ("\n(provisional: some inputs unknown)"
+            "score_reasons": "\n".join(scored["reasons"] + (["Check before relying on this:"] if notes else [])
+                                       + [f"- {n}" for n in notes]) + ("\n(provisional: some inputs unknown)"
                                                              if scored["provisional"] else ""),
             "last_enriched_at": hubspot_datetime(row["updated_at"]),
         }
@@ -193,10 +202,10 @@ def plan_adoption(companies: list[dict], domains: list[str]) -> dict[str, dict]:
     HubSpot's own domain field is normalized the same way as our input ("https://www.
     Retool.com/" -> "retool.com"), so a hand-typed record still matches.
     """
-    keyed, unkeyed, props_by_id = {}, {}, {}
+    keyed, unkeyed, by_id = {}, {}, {}
     for c in companies:
         p = c.get("properties", {})
-        props_by_id[c["id"]] = p
+        by_id[c["id"]] = c
         if p.get("ss_domain_key"):
             keyed.setdefault(p["ss_domain_key"], []).append(c["id"])
         else:
@@ -211,28 +220,54 @@ def plan_adoption(companies: list[dict], domains: list[str]) -> dict[str, dict]:
             ids = unkeyed.get(d, [])
             plan[d] = {"action": {0: "create", 1: "adopt"}.get(len(ids), "ambiguous"), "ids": ids}
         if plan[d]["action"] in ("keyed", "adopt"):
-            plan[d]["existing"] = {f: props_by_id[plan[d]["ids"][0]].get(f) for f in BUILTIN_FIELDS}
+            record = by_id[plan[d]["ids"][0]]
+            plan[d]["existing"] = record.get("properties", {})
+            plan[d]["history"] = record.get("propertiesWithHistory", {})
     return plan
 
 
 def protect_builtin_fields(properties: dict, existing: dict) -> tuple[dict, list[str]]:
     """On a record that already exists, fill a HubSpot built-in field (domain, name) only
     if it's empty. A value a person typed is theirs: the live adopt test showed our upsert
-    rewriting a rep's "www.linear.app" to "linear.app". Our own properties are always written."""
+    rewriting a rep's "www.linear.app" to "linear.app"."""
     kept = [f for f in BUILTIN_FIELDS if f in properties and (existing.get(f) or "").strip()]
     return {k: v for k, v in properties.items() if k not in kept}, kept
 
 
+def check_against_crm(conn, item: dict, found: dict) -> dict:
+    """Everything that can stop or trim a write to a record that already exists. Changes
+    item["properties"] to what is safe to send, and says what was left out and why."""
+    existing, domain = found["existing"], item["id"]
+    item["properties"], kept = protect_builtin_fields(item["properties"], existing)
+    item["properties"], conflicts = protect_edited_scores(item["properties"], existing, found["history"])
+    kept_fields = kept + [c["field"] for c in conflicts]
+    record = db.get_result(conn, domain, "enrich")
+    conflicts += headcount_conflict(record["fields"]["employee_band"]["value"], existing)
+    hold = downgrade_to_hold(conn, domain, item["properties"], existing)
+    return {"kept_builtin": kept, "kept": kept_fields, "conflicts": conflicts + ([hold] if hold else []),
+            "hold": hold is not None}
+
+
+def changed_values(sent: dict, existing: dict) -> dict:
+    """{field: [before, after]} for the values this write really changes. HubSpot returns
+    our "...:52.000Z" as "...:52Z"; without evening that out, every rerun looks like a change."""
+    def tidy(value):
+        return str(value or "").replace(".000Z", "Z")
+    return {k: [existing.get(k), v] for k, v in sent.items() if not same(tidy(existing.get(k)), tidy(v))}
+
+
 def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Path,
-         batch_size: int = 100) -> dict:
+         batch_size: int = 100, threshold: float = 0.7) -> dict:
     """Ensure the schema, adopt matching records, then upsert in batches.
 
     A dry run makes no writes: with a token it still reads the schema and the existing
     companies, so it can show every adopt decision; without one it assumes an empty CRM.
     Either way the exact payload goes to out/hubspot_payload.json for inspection."""
-    inputs = build_inputs(conn, min_tier)
+    inputs = build_inputs(conn, min_tier, threshold)
     report = {"dry_run": dry_run, "accounts": len(inputs), "schema": {}, "adoption": {}, "created": 0,
-              "updated": 0, "adopted": 0, "ambiguous": [], "failed": [], "hubspot_ids": {}, "kept_builtin": {}}
+              "updated": 0, "adopted": 0, "ambiguous": [], "failed": [], "hubspot_ids": {}, "kept_builtin": {},
+              "conflicts": {}, "held": []}
+    plan, checks = {}, {}
 
     if dry_run:
         for spec in [GROUP, *PROPERTIES]:
@@ -250,13 +285,17 @@ def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Pa
 
     # --- adopt: runs after the schema exists, because adopting writes ss_domain_key ----
     if client is not None:
-        plan = plan_adoption(client.all_companies(["ss_domain_key", *BUILTIN_FIELDS]), [i["id"] for i in inputs])
+        plan = plan_adoption(client.all_companies(READ_FIELDS, history=SCORE_FIELDS), [i["id"] for i in inputs])
         for item in inputs:
-            existing = plan[item["id"]].get("existing")
-            if existing is not None:
-                item["properties"], kept = protect_builtin_fields(item["properties"], existing)
-                if kept:
-                    report["kept_builtin"][item["id"]] = kept
+            d = item["id"]
+            if "existing" not in plan[d]:
+                continue
+            checks[d] = check_against_crm(conn, item, plan[d])
+            if checks[d]["kept_builtin"]:
+                report["kept_builtin"][d] = checks[d]["kept_builtin"]
+            if checks[d]["conflicts"]:
+                report["conflicts"][d] = checks[d]["conflicts"]
+        report["held"] = sorted(d for d, c in checks.items() if c["hold"])
         report["adoption"] = plan
         held_back = {d for d, p in plan.items() if p["action"] == "ambiguous"}  # never upserted
         report["ambiguous"] = sorted(held_back)
@@ -268,6 +307,10 @@ def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Pa
                     db.set_review_item(conn, d, "ambiguous_crm_match", {"hubspot_ids": p["ids"]})
                 else:
                     db.clear_review_item(conn, d, "ambiguous_crm_match")
+                if d in report["conflicts"]:
+                    db.set_review_item(conn, d, "crm_conflict", {"conflicts": report["conflicts"][d]})
+                else:
+                    db.clear_review_item(conn, d, "crm_conflict")
             if to_adopt:
                 result = client.batch_update(to_adopt)
                 report["adopted"] = len(result["results"])
@@ -277,16 +320,22 @@ def sync(conn, client: HubSpot | None, dry_run: bool, min_tier: str, out_dir: Pa
                 held_back |= {i["properties"]["ss_domain_key"] for i in to_adopt if i["id"] in failed_ids}
                 report["failed"] += [{"message": f"adopt failed: {e.get('message')}", "context": e.get("context")}
                                      for e in result["errors"]]
+        held_back |= set(report["held"])
         inputs = [i for i in inputs if i["id"] not in held_back]
 
     batches = [inputs[i:i + batch_size] for i in range(0, len(inputs), batch_size)]
     if not dry_run:
+        sent = {i["id"]: i["properties"] for i in inputs}
         for batch in batches:
             result = client.upsert(batch)
             for rec in result["results"]:
                 key = rec["properties"].get("ss_domain_key")
                 report["hubspot_ids"][key] = rec["id"]
-                report["created" if rec.get("new") else "updated"] += 1
+                action = "created" if rec.get("new") else "updated"
+                report[action] += 1
+                changes = changed_values(sent[key], plan[key].get("existing", {}))
+                if changes:  # a rerun that changes nothing must not bury the last real write
+                    db.log_crm_write(conn, key, rec["id"], action, changes, checks.get(key, {}).get("kept", []))
             report["failed"] += [{"message": e.get("message"), "context": e.get("context")} for e in result["errors"]]
 
     out_dir.mkdir(parents=True, exist_ok=True)

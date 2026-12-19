@@ -43,6 +43,13 @@ def build_queue(conn, threshold: float) -> list[dict]:
                          "confidence": 0.0, "source": "hubspot", "why": "ambiguous_crm_match",
                          "evidence": f"{len(ids)} HubSpot companies have this domain and no ss_domain_key. "
                                      "Merge or delete the extras in HubSpot, then rerun sync."})
+        elif item["kind"] == "crm_conflict":
+            scored = db.get_result(conn, item["domain"], "score") or {}
+            for c in item["detail"]["conflicts"]:
+                rows.append({"domain": item["domain"], "company_name": "", "tier": scored.get("tier"),
+                             "score": scored.get("score"), "field": c["field"], "value": c["ours"] or "",
+                             "confidence": 0.0, "source": "hubspot",
+                             "why": f"crm_conflict: HubSpot has {' '.join(str(c['crm']).split())[:40]}", "evidence": c["note"]})
     return sorted(rows, key=lambda r: (TIER_ORDER.get(r["tier"], 4), -(r["score"] or 0), r["domain"], r["field"]))
 
 

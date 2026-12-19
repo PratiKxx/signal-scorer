@@ -59,6 +59,15 @@ CREATE TABLE IF NOT EXISTS review_items (
     created_at TEXT,
     PRIMARY KEY (domain, kind)
 );
+CREATE TABLE IF NOT EXISTS crm_writes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain TEXT,
+    hubspot_id TEXT,
+    action TEXT,
+    changes TEXT,
+    kept TEXT,
+    synced_at TEXT
+);
 CREATE TABLE IF NOT EXISTS overrides (
     domain TEXT,
     field TEXT,
@@ -147,6 +156,12 @@ def latest_status(conn, domain: str, stage: str) -> str | None:
     return row["status"] if row else None
 
 
+def latest_log(conn, domain: str, stage: str) -> sqlite3.Row | None:
+    """Status plus the error, for telling a person why a source gave us nothing."""
+    return conn.execute("SELECT status, error, logged_at FROM run_log WHERE domain = ? AND stage = ? "
+                        "ORDER BY id DESC LIMIT 1", (domain, stage)).fetchone()
+
+
 def stages_to_retry(conn) -> dict[str, set[str]]:
     """Every (account, stage) whose most recent outcome wasn't ok, grouped by account."""
     rows = conn.execute(
@@ -196,6 +211,23 @@ def clear_review_item(conn, domain: str, kind: str) -> None:
 def get_review_items(conn) -> list[dict]:
     rows = conn.execute("SELECT domain, kind, detail FROM review_items ORDER BY domain")
     return [{"domain": r["domain"], "kind": r["kind"], "detail": json.loads(r["detail"])} for r in rows]
+
+
+def log_crm_write(conn, domain: str, hubspot_id: str, action: str, changes: dict, kept: list[str]) -> None:
+    """Before and after of every CRM write, so a wrong value can be traced and put back."""
+    conn.execute("INSERT INTO crm_writes (domain, hubspot_id, action, changes, kept, synced_at) "
+                 "VALUES (?, ?, ?, ?, ?, ?)",
+                 (domain, hubspot_id, action, json.dumps(changes), json.dumps(kept), now_iso()))
+
+
+def latest_crm_write(conn, domain: str) -> dict | None:
+    row = conn.execute("SELECT * FROM crm_writes WHERE domain = ? ORDER BY id DESC LIMIT 1", (domain,)).fetchone()
+    return {**dict(row), "changes": json.loads(row["changes"]), "kept": json.loads(row["kept"])} if row else None
+
+
+def result_updated_at(conn, domain: str, stage: str) -> str | None:
+    row = conn.execute("SELECT updated_at FROM results WHERE domain = ? AND stage = ?", (domain, stage)).fetchone()
+    return row["updated_at"] if row else None
 
 
 def get_overrides(conn, domain: str) -> dict[str, dict]:
