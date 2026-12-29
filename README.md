@@ -8,8 +8,8 @@ YAML with a plain-English reason for every point, sends low-confidence fields to
 review queue, and upserts the results into HubSpot's free CRM without ever creating a
 duplicate.
 
-The accuracy of the whole thing is measured against ~84 hand-labeled accounts that were
-held out from all tuning.
+Accuracy will be measured against 84 hand-labeled accounts held out from all tuning.
+**Labeling is in progress, so no accuracy number is claimed yet.**
 
 ## Architecture
 
@@ -64,6 +64,7 @@ uv run pytest                  # no network: recorded fixtures and mocked APIs
 | `retry-failed [--max-spend USD]` | rerun stages whose last outcome was failed or skipped, and everything after them |
 | `status [RUN_ID]` | counts per stage and status, and each non-ok item with its error |
 | `show DOMAIN` | one enriched record: value, source, confidence, quote, and why earlier sources lost |
+| `trace DOMAIN` | one account from input to HubSpot record: sources, unsure fields, score, what was written |
 | `scores` | ranked accounts with reasons |
 | `llm-report` | research outcomes per field, nulls by reason, cost per account |
 | `review list` / `review approve DOMAIN FIELD` / `review correct DOMAIN FIELD VALUE` | the human-in-the-loop queue |
@@ -228,11 +229,11 @@ domain text and missed `retool.com` vs `www.retool.com`; it now normalizes, the 
   values (a test fails if they drift), so accuracy is an exact match, not an opinion.
 - **Held-out test set.** The 30 dev accounts (`data/sample_accounts.csv`) are where
   signatures, rules, the ICP and prompts were tuned. The 84 test accounts
-  (`data/labels/ground_truth.csv`) were never tuned on, were labeled blind from a template
+  (`data/labels/ground_truth.csv`) were never tuned on, are being labeled blind from a template
   showing no pipeline output, and are hidden from every display command and never synced.
 - **A random ATS slice.** Because the test set was sourced from companies known to use
   Greenhouse or Lever, 30 more B2B domains were drawn at random from the Y Combinator
-  directory (seeded, reproducible; see `docs/ats_slice.md`) and labeled for ATS only, blind.
+  directory (seeded, reproducible; see `docs/ats_slice.md`) to be labeled for ATS only, blind.
   The report shows ATS detection on both sets.
 - **Machine only.** The eval rebuilds each record with no review corrections.
 - **Uncertainty.** Every rate has a 95% Wilson interval. At n ~ 84 that's roughly
