@@ -315,3 +315,7 @@ src/signal_scorer/
   heldout.py      keeps the test set and ATS slice out of sight and out of HubSpot
 tests/            218 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
