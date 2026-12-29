@@ -40,6 +40,11 @@ BOARD_LINKS = {
     "ashby": [re.compile(r"(?:jobs\.ashbyhq\.com|api\.ashbyhq\.com/posting-api/job-board)/([\w.%-]+)", re.I)],
 }
 CAREERS_HREF = re.compile(r"""href=["']([^"'#]*(?:careers|jobs|join-us|work-with-us)[^"'#]*)["']""", re.I)
+# Standing "tell us about yourself" posts. They stay up after a company moves to another
+# ATS, so a board with nothing else on it says nothing about hiring.
+EVERGREEN = re.compile(r"general (?:interest|application)|talent (?:community|network|pool)|"
+                       r"(?:open|spontaneous|speculative|future) (?:application|opportunit)|"
+                       r"don.?t see (?:a|the|your)", re.I)
 NAME_NOISE = {"inc", "labs", "hq", "ai", "io", "the", "co", "technologies", "software", "security"}
 
 
@@ -140,6 +145,10 @@ def board_belongs_to(account, names: set[str], jobs: list[Job]) -> str | None:
             if re.search(rf"\b{re.escape(w)}\b", job.text, re.I):
                 return f"posting {job.title!r} mentions {w!r}"
     return None
+
+
+def real_roles(jobs: list[Job]) -> int:
+    return sum(not EVERGREEN.search(job.title) for job in jobs)
 
 
 async def scan_careers_pages(ctx, account) -> tuple[str, str, str] | None:
@@ -253,21 +262,41 @@ def not_found(method: str, evidence: str, ats: str | None = None, vendor: str | 
             "roles_by_bucket": None, "example_titles": {}, "tool_mentions": {}}
 
 
-async def fetch_hiring(account, ctx) -> dict:
-    """1) guess tokens; trust a guess only if the board names this company;
-    2) otherwise scan careers pages for a board link;
-    3) otherwise fall back to an unconfirmed guess, flagged with low confidence."""
-    unconfirmed = None
+async def guess_boards(ctx, account) -> tuple[list[tuple], tuple | None]:
+    """(boards that name this company, first board that doesn't), at most one confirmed board
+    per ATS. Every ATS is checked, because the first match can be wrong: Nooks left one
+    "General Interest Application" on Greenhouse after moving to Ashby, and the Greenhouse
+    board "profound" is ProFound, a life-science company, not tryprofound.com."""
+    confirmed, unconfirmed = [], None
     for ats in ATS_ORDER:
         for token in board_token_candidates(account.domain, account.company_name):
-            board = await fetch_board(ctx, ats, token)
+            try:
+                board = await fetch_board(ctx, ats, token)
+            except (StageError, httpx.HTTPError, RetryableStatus, RobotsDisallowed):
+                if confirmed:  # a second opinion we couldn't get must not lose a good board
+                    break
+                raise
             if board is None:
                 continue
             jobs, names = board
             why = board_belongs_to(account, names, jobs)
-            if why:
-                return summarize(account, ats, token, jobs, "guess_confirmed", 0.85, why)
+            if why and real_roles(jobs):
+                confirmed.append((ats, token, jobs, why))
+                break
+            if not real_roles(jobs):
+                jobs = []
             unconfirmed = unconfirmed or (ats, token, jobs)
+    return confirmed, unconfirmed
+
+
+async def fetch_hiring(account, ctx) -> dict:
+    """1) guess tokens on every ATS; trust a guess only if the board names this company;
+    2) if none or several do, scan careers pages for a board link;
+    3) otherwise take the busiest confirmed board, or an unconfirmed guess, at low confidence."""
+    confirmed, unconfirmed = await guess_boards(ctx, account)
+    if len(confirmed) == 1:
+        ats, token, jobs, why = confirmed[0]
+        return summarize(account, ats, token, jobs, "guess_confirmed", 0.85, why)
 
     found = await scan_careers_pages(ctx, account)
     if found and found[0] in BOARD_API:
@@ -275,6 +304,11 @@ async def fetch_hiring(account, ctx) -> dict:
         board = await fetch_board(ctx, ats, token)
         if board:
             return summarize(account, ats, token, board[0], "careers_page", 0.95, f"board link on {where}")
+    if confirmed:
+        ats, token, jobs, why = max(confirmed, key=lambda c: real_roles(c[2]))
+        others = ", ".join(f"{c[0]} '{c[1]}' ({real_roles(c[2])})" for c in confirmed if c[0] != ats)
+        return summarize(account, ats, token, jobs, "guess_ambiguous", 0.6,
+                         f"{why}; most open roles of {len(confirmed)} matching boards, also {others}")
     if found and found[0] == "other":
         return not_found("careers_page", f"{found[1]} link on {found[2]}", ats="other", vendor=found[1])
     if unconfirmed and unconfirmed[2]:

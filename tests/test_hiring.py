@@ -180,3 +180,53 @@ def test_changed_api_shape_fails_loudly(conn, settings):
                                       stages=[s for s in STAGES if s.name == "hiring"], transport=serve(routes)))
     status, error = conn.execute("SELECT status, error FROM run_log WHERE run_id = ?", (run_id,)).fetchone()
     assert status == "failed" and "unexpected greenhouse response shape" in error
+
+
+# --- several boards share the company's name (found on nooks.ai and tryprofound.com) -----
+
+def gh(token, name, *titles):
+    jobs = [{"title": t, "content": "", "company_name": name} for t in titles]
+    return {f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true": (200, json.dumps({"jobs": jobs}), JSON)}
+
+
+def ashby(token, name, *titles):
+    jobs = [{"title": t, "descriptionPlain": f"{name} is growing."} for t in titles]
+    return {f"https://api.ashbyhq.com/posting-api/job-board/{token}": (200, json.dumps({"jobs": jobs}), JSON)}
+
+
+NOOKS = Account(domain="nooks.ai", company_name="Nooks")
+PROFOUND = Account(domain="tryprofound.com", company_name="Profound")
+PROFOUND_BOARDS = {**gh("profound", "ProFound", "Scientist I, Materials Management"),
+                   **ashby("profound", "Profound", "Account Executive", "GTM Engineer, Pre-Sales")}
+
+
+def test_board_with_only_an_evergreen_post_does_not_hide_the_live_board(conn, settings):
+    routes = {**gh("nooks", "Nooks", "General Interest Application"),
+              **ashby("nooks", "Nooks", "Account Executive", "GTM Engineer")}
+    h = run_hiring(conn, settings, NOOKS, routes)
+    assert (h["ats"], h["method"], h["total_roles"]) == ("ashby", "guess_confirmed", 2)
+
+
+def test_only_an_evergreen_board_is_unknown_not_zero_roles(conn, settings):
+    h = run_hiring(conn, settings, NOOKS, gh("nooks", "Nooks", "General Interest Application"))
+    assert h["ats"] is None and h["total_roles"] is None
+
+
+def test_same_name_on_two_boards_is_settled_by_the_careers_page(conn, settings):
+    routes = {**PROFOUND_BOARDS, "https://tryprofound.com/careers":
+              (200, '<a href="https://jobs.ashbyhq.com/profound">Open roles</a>', HTML)}
+    h = run_hiring(conn, settings, PROFOUND, routes)
+    assert (h["ats"], h["method"], h["confidence"]) == ("ashby", "careers_page", 0.95)
+
+
+def test_same_name_on_two_boards_without_a_link_is_low_confidence(conn, settings):
+    h = run_hiring(conn, settings, PROFOUND, PROFOUND_BOARDS)
+    assert (h["ats"], h["method"], h["confidence"]) == ("ashby", "guess_ambiguous", 0.6)
+    assert "greenhouse 'profound'" in h["evidence"]
+
+
+def test_broken_second_ats_does_not_lose_a_confirmed_board(conn, settings):
+    routes = {**gh("acme", "Acme", "Account Executive"),
+              "https://api.lever.co/v0/postings/acme?mode=json": (403, "no", "text/plain")}
+    h = run_hiring(conn, settings, Account(domain="acme.com", company_name="Acme"), routes)
+    assert (h["ats"], h["method"]) == ("greenhouse", "guess_confirmed")

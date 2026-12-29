@@ -82,7 +82,9 @@ Secrets live only in `.env`.
 **Hiring.** It guesses job-board tokens from the domain and company name across Greenhouse,
 Lever and Ashby, but **trusts a guess only if the board names the company** (a board's
 `company_name`, or a posting that mentions it). A guessed "front" board could belong to
-anyone. Otherwise it scans careers pages for a board link: Sourcegraph's token is
+anyone. Every ATS is checked, since the first match can
+be a leftover board (one "General Interest Application") or a namesake company. If several boards
+match, the careers page decides, or the busiest board wins at low confidence. Otherwise it scans careers pages for a board link: Sourcegraph's token is
 `sourcegraph91`, which no guess would find. A Lever board that's empty is reported as "not
 found", not "0 open roles", because an abandoned board would otherwise read as "not hiring".
 Roles are bucketed by title (RevOps, sales, marketing, engineering). Tool mentions in
