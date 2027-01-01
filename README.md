@@ -30,6 +30,7 @@ flowchart LR
     S --> Q[review queue]
     Q --> O
     S --> HS[HubSpot<br/>adopt + upsert]
+    S --> AL[alerts<br/>webhook to n8n] --> EM[email]
     S --> EV[evaluate<br/>vs hand labels]
 
     subgraph local [SQLite: data/signal_scorer.db]
@@ -69,6 +70,7 @@ uv run pytest                  # no network: recorded fixtures and mocked APIs
 | `llm-report` | research outcomes per field, nulls by reason, cost per account |
 | `review list` / `review approve DOMAIN FIELD` / `review correct DOMAIN FIELD VALUE` | the human-in-the-loop queue |
 | `sync [--dry-run] [--min-tier A]` | adopt existing CRM records, then upsert into HubSpot |
+| `notify [--dry-run]` | send score changes to the n8n webhook; `run` does this too, so it is mainly for retrying |
 | `hubspot-check` | count HubSpot companies sharing a key or domain (should be 0) |
 | `label` | blind labeling tool in your browser (see "How to label") |
 | `evaluate` | accuracy vs `data/labels/ground_truth.csv` and the ATS slice -> `out/eval_report.md` |
@@ -224,6 +226,14 @@ Companies created in the first run: 0. The portal went from 34 records to 34. A 
 `keyed` and again created nothing. The test also caught a bug: `hubspot-check` compared raw
 domain text and missed `retool.com` vs `www.retool.com`; it now normalizes, the same as adopt.
 
+## Score-change alerts (n8n)
+
+When an account's score or tier changes, signal-scorer posts the old and new score to a
+webhook, and the n8n workflow in `n8n/score_change_alert.json` emails it, with the reasons
+that were added or dropped. It's off until `ALERT_WEBHOOK_URL` is set. The workflow answers
+only after its email is sent, so a failed alert stays pending and goes out with the next
+run. Setup is in [n8n/README.md](n8n/README.md).
+
 ## Evaluation design
 
 - **Fixed labels.** `docs/labeling_rubric.md` fixes 15 industries, 5 employee bands,
@@ -311,11 +321,13 @@ src/signal_scorer/
   review.py       queue + corrections
   hubspot.py      schema, adopt, upsert, duplicate check
   conflicts.py    checks before a CRM write: rep edits, missing sources, headcount
+  alerts.py       score changes -> webhook (n8n), sent at least once
   trace.py        one account from domain to HubSpot record
   evaluate.py     metrics, Wilson intervals, report
   labeling.py     label-tool logic: reads only label CSVs + rubric
   heldout.py      keeps the test set and ATS slice out of sight and out of HubSpot
-tests/            218 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
+n8n/              the score-change email workflow, and how to set it up
+tests/            231 tests, recorded fixtures, mocked Anthropic and HubSpot APIs
 ```
 
 ## License

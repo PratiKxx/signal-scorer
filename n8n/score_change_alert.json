@@ -1,0 +1,124 @@
+{
+  "name": "signal-scorer: email score changes",
+  "nodes": [
+    {
+      "id": "a1f0c0de-0001-4000-8000-000000000001",
+      "name": "Score changes webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "signal-scorer-score-changes",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "signal-scorer",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1f0c0de-0002-4000-8000-000000000002",
+      "name": "Who gets the email",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "from",
+              "name": "from",
+              "type": "string",
+              "value": "alerts@example.com"
+            },
+            {
+              "id": "to",
+              "name": "to",
+              "type": "string",
+              "value": "you@example.com"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1f0c0de-0003-4000-8000-000000000003",
+      "name": "Write the email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One email for everything that changed in this run.\nconst { changes } = $('Score changes webhook').first().json.body;\nif (!Array.isArray(changes) || !changes.length) throw new Error('No score changes in the request');\n\nconst esc = (v) => String(v ?? '').replace(/[&<>\"']/g, (c) => `&#${c.charCodeAt(0)};`);\nconst list = (title, items) => items.length\n  ? `<p style=\"margin:6px 0 2px\">${title}</p><ul style=\"margin:0\">${items.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : '';\n\nconst label = (c) => `${c.domain}: ${c.old_tier} ${c.old_score} to ${c.new_tier} ${c.new_score}`;\nconst subject = (changes.length === 1 ? label(changes[0]) : `${changes.length} account scores changed`).replace(/[\\r\\n]+/g, ' ');\n\nconst html = changes.map((c) => `\n<h3 style=\"margin:18px 0 2px\">${esc(c.company_name || c.domain)}</h3>\n<div>${esc(label(c))}</div>\n${c.provisional ? '<div><b>Provisional:</b> a source was missing, so check before acting on this.</div>' : ''}\n${list('New reasons', c.reasons_added)}${list('No longer true', c.reasons_removed)}`).join('\\n');\n\nreturn [{ json: { subject, html } }];"
+      }
+    },
+    {
+      "id": "a1f0c0de-0004-4000-8000-000000000004",
+      "name": "Send the email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "fromEmail": "={{ $('Who gets the email').first().json.from }}",
+        "toEmail": "={{ $('Who gets the email').first().json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Score changes webhook": {
+      "main": [
+        [
+          {
+            "node": "Who gets the email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who gets the email": {
+      "main": [
+        [
+          {
+            "node": "Write the email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the email": {
+      "main": [
+        [
+          {
+            "node": "Send the email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import typer
 
-from . import db, evaluate as evaluation, hubspot, ingest, pipeline, review
+from . import alerts, db, evaluate as evaluation, hubspot, ingest, pipeline, review
 from .trace import trace as trace_lines
 from .config import ROOT, load_settings, secret
 from .heldout import ATS_SLICE, visible
@@ -28,6 +28,28 @@ def _open(max_spend: float | None = None):
     if max_spend is not None:
         settings = settings.model_copy(update={"max_spend_usd": max_spend})
     return settings, db.connect(settings.db_file())
+
+
+def _remember_scores(conn) -> None:
+    """Before scores change, note the ones we'll compare with. Only if alerts are set up."""
+    if secret("ALERT_WEBHOOK_URL"):
+        alerts.remember_new(conn)
+
+
+def _send_alerts(conn) -> bool:
+    """Report score changes to the webhook. A failed alert is printed, never fatal: the
+    scores are already saved, and the alert goes out again next time."""
+    url = secret("ALERT_WEBHOOK_URL")
+    if not url:
+        return True
+    try:
+        sent = alerts.send(conn, url, secret("ALERT_WEBHOOK_TOKEN"))
+    except alerts.AlertError as e:
+        typer.echo(f"  score alert not sent: {e}. `signal-scorer notify` tries again.")
+        return False
+    if sent:
+        typer.echo(f"  score alert sent: {len(sent)} change(s)")
+    return True
 
 
 def _guard(domain: str, include_test_set: bool) -> None:
@@ -61,8 +83,10 @@ def run(
     db.upsert_accounts(conn, accounts)
     typer.echo(f"Running {len(accounts)} accounts ({len(rejects)} rejected rows), "
                f"spend cap ${settings.max_spend_usd:.2f}...")
+    _remember_scores(conn)
     run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, stages=selected, refresh=refresh))
     _print_run(conn, run_id, include_test_set=False)
+    _send_alerts(conn)
 
 
 @app.command("retry-failed")
@@ -80,8 +104,10 @@ def retry_failed(max_spend: float = MAX_SPEND):
     accounts = db.load_accounts(conn, list(todo))
     typer.echo(f"Retrying {sum(len(s) for s in todo.values())} stage(s) across {len(accounts)} account(s), "
                f"spend cap ${settings.max_spend_usd:.2f}...")
+    _remember_scores(conn)
     run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, only=todo, refresh=True))
     _print_run(conn, run_id, include_test_set=False)
+    _send_alerts(conn)
 
 
 @app.command()
@@ -142,11 +168,13 @@ def review_list(include_test_set: bool = INCLUDE_TEST):
 
 def _apply_review(conn, settings, domain: str) -> None:
     """Re-enrich and re-score one account so a decision shows up immediately. No LLM call."""
+    _remember_scores(conn)
     accounts = db.load_accounts(conn, [domain])
     run_id = asyncio.run(pipeline.run_pipeline(conn, settings, accounts, llm=None,
                                                only={domain: {"enrich", "score"}}))
     s = db.get_result(conn, domain, "score")
     typer.echo(f"  {domain}: now {s['tier']} {s['score']} (run {run_id})")
+    _send_alerts(conn)
 
 
 @review_app.command("approve")
@@ -254,6 +282,25 @@ def trace(domain: str, include_test_set: bool = INCLUDE_TEST):
     _guard(domain, include_test_set)
     for line in trace_lines(conn, domain, settings.review_threshold):
         typer.echo(line)
+
+
+@app.command()
+def notify(dry_run: bool = typer.Option(False, "--dry-run", help="Show the changes; send nothing")):
+    """Send score changes to ALERT_WEBHOOK_URL (e.g. the n8n workflow in n8n/). `run`,
+    `retry-failed` and `review` already do this; use it to retry a failed alert."""
+    _, conn = _open()
+    changes = alerts.find_changes(conn)
+    for c in changes:
+        typer.echo(f"  {c['domain']:<20} {c['old_tier']} {c['old_score']} -> {c['new_tier']} {c['new_score']}"
+                   f"{' (provisional)' if c['provisional'] else ''}")
+    typer.echo(f"{len(changes)} score change(s) not reported yet")
+    if dry_run:
+        return
+    if not secret("ALERT_WEBHOOK_URL"):
+        typer.echo("No ALERT_WEBHOOK_URL in .env, so there is nowhere to send them.")
+        raise typer.Exit(1)
+    if not _send_alerts(conn):
+        raise typer.Exit(1)
 
 
 @app.command("hubspot-check")

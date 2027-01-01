@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS crm_writes (
     kept TEXT,
     synced_at TEXT
 );
+CREATE TABLE IF NOT EXISTS alerted_scores (
+    domain TEXT PRIMARY KEY,
+    score INTEGER,
+    tier TEXT,
+    reasons TEXT,
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS overrides (
     domain TEXT,
     field TEXT,
